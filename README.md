@@ -72,7 +72,7 @@
 ## 開發指令（在 `C:\project_02`）
 
 ```
-npm.cmd test                                        # 全部驗收：靜態 + 物理 A1–A9 + 瀏覽器 B3–B21
+npm.cmd test                                        # 全部驗收：靜態 + 物理 A1–A9 + 瀏覽器 B3–B23
 node orbit\tests\physics.js                         # 只跑物理（Node，不需瀏覽器）
 node orbit\tests\browser.js                         # 只跑瀏覽器（無頭 Edge + 真 GPU）
 node tools\check.js orbit\index.html                # 語法 + 自含檢查 + raw/min/gzip
@@ -88,14 +88,14 @@ node tools\mdcheck.js orbit\docs\plans\01-nbody-orbit.md orbit\docs\progress.md
 驗收標準與實作決策在 `orbit/docs/plans/01-nbody-orbit.md`，
 目前進度／待辦在 `orbit/docs/progress.md`，效能數字在 `orbit/docs/reports/perf.md`。
 
-## 實測（2026-12-02，Ryzen AI Max+ 395／8060S，1920×1200）
+## 實測（2026-12-03，Ryzen AI Max+ 395／8060S，1920×1200）
 
 | 項目 | 實測 |
 |---|---|
-| `npm test` | **45/45 全綠**（靜態 7＋物理 A1–A9 共 10＋瀏覽器 B3–B21 共 28） |
-| 體積 | raw 107.7 KiB ／ **minified 73.6 KiB** ／ gzip 25.3 KiB |
-| 幀時間（關 vsync，10 秒視窗） | avg 5.57 ms、p99 5.7 ms、0.1% low 175 fps、max 16.7 ms（只有開機那 1 幀） |
-| 每 pass GPU 總和（7 pass） | 1.327 ms（門檻 8 ms，其中雷達 0.017 ms） |
+| `npm test` | **47/47 全綠**（靜態 7＋物理 A1–A9 共 10＋瀏覽器 B3–B23 共 30） |
+| 體積 | raw 110.4 KiB ／ **minified 76.3 KiB** ／ gzip 26.2 KiB |
+| 幀時間（關 vsync，10 秒視窗，獨跑） | avg 5.56 ms、p99 5.7 ms、0.1% low 172 fps、max 16.7 ms（只有開機那 1 幀） |
+| 每 pass GPU 總和（7 pass） | 2.367 ms（門檻 8 ms，其中 bg+grid 1.92 ms、雷達 < 0.05 ms） |
 | 300 幀 heap 增長 | 0 MB |
 
 ## 已知限制

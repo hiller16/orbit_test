@@ -22,21 +22,22 @@ const BANDS = [['whole', 0, 1]].concat(argv.map((a, i) => {
   const p = String(argv[i + 1]).split('-').map(Number);
   return ['band' + argv[i + 1], p[0], p[1]];
 }).filter(x => x));
-const OUT = path.resolve(one('--out', path.join(ROOT, '_stats')));
+const OUT = path.resolve(one('--out', path.join(ROOT, '_stats-' + process.pid)));
 
 function stats(file, y0f, y1f) {
   const im = decode(file);
   const y0 = Math.floor(y0f * im.h), y1 = Math.ceil(y1f * im.h);
   const lum = o => (0.2126 * im.data[o] + 0.7152 * im.data[o + 1] + 0.0722 * im.data[o + 2]) / 255;
-  let n = 0, s = 0, s2 = 0, mn = 1, mx = 0, dark = 0;
+  let n = 0, s = 0, s2 = 0, mn = 1, mx = 0, dark = 0, stars = 0;
   for (let y = y0; y < y1; y++) for (let x = 0; x < im.w; x++) {
     const l = lum((y * im.w + x) * im.ch);
     n++; s += l; s2 += l * l;
     if (l < mn) mn = l; if (l > mx) mx = l;
     if (l < 0.035) dark++;
+    if (l > 0.45) stars++;         // resolved point sources (same gate as test B21)
   }
   const mean = s / n;
-  return { mean, sd: Math.sqrt(Math.max(0, s2 / n - mean * mean)), mn, mx, dark: dark / n };
+  return { mean, sd: Math.sqrt(Math.max(0, s2 / n - mean * mean)), mn, mx, dark: dark / n, stars };
 }
 
 (async () => {
@@ -58,14 +59,15 @@ function stats(file, y0f, y1f) {
       const parts = BANDS.map(([tag, a, c]) => {
         const s = stats(file, a, c);
         return tag + ' mean=' + s.mean.toFixed(4) + ' sd=' + s.sd.toFixed(3) +
-               ' dark=' + (s.dark * 100).toFixed(0) + '%';
+               ' dark=' + (s.dark * 100).toFixed(0) + '% stars=' + s.stars;
       });
-      console.log(label + '  frame ' + f + ' (' + name + ')  ' + parts.join('  |  '));
+      console.log(label + '  frame ' + f + ' (' + name + ')  ' + parts.join('  |  ') +
+                  '  cam=' + (await b.eval('JSON.stringify(__game.camState())')));
     }
     const errs = JSON.parse(await b.eval('JSON.stringify(__game.errors)'));
     console.log(label + '  gpu errors: ' + errs.length);
   } finally {
     await b.close();
-    try { fs.rmSync(OUT, { recursive: true, force: true }); } catch (e) { /* locked */ }
+    if (process.env.STATS_KEEP !== '1') { try { fs.rmSync(OUT, { recursive: true, force: true }); } catch (e) { /* locked */ } }
   }
 })();

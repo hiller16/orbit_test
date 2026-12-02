@@ -638,37 +638,77 @@ fn fbm(p : vec2<f32>) -> f32 {
   }
   return v;
 }
+// 3D noise. The sky is sampled by direction, so anything built on atan2/asin gets a seam at
+// +/-pi and a pinch at the poles; direction-driven noise has neither.
+fn hash13(p : vec3<f32>) -> f32 {
+  var q = fract(p * vec3<f32>(0.1031, 0.1030, 0.0973));
+  q += dot(q, q.yzx + vec3<f32>(33.33, 33.33, 33.33));
+  return fract((q.x + q.y) * q.z);
+}
+// Integer cells need a stronger hash than hash13: fract of an integer times a small constant
+// cycles, which shows up as repeating star patterns.
+fn hashCell(c : vec3<f32>) -> f32 {
+  var q = fract(c * 0.3183099 + vec3<f32>(0.11, 0.17, 0.13));
+  q *= 17.0;
+  return fract(q.x * q.y * q.z * (q.x + q.y + q.z));
+}
+fn vnoise3(p : vec3<f32>) -> f32 {
+  let i = floor(p); let f = fract(p);
+  let u = f * f * (3.0 - 2.0 * f);
+  let a = mix(mix(hash13(i + vec3<f32>(0.0, 0.0, 0.0)), hash13(i + vec3<f32>(1.0, 0.0, 0.0)), u.x),
+              mix(hash13(i + vec3<f32>(0.0, 1.0, 0.0)), hash13(i + vec3<f32>(1.0, 1.0, 0.0)), u.x), u.y);
+  let b = mix(mix(hash13(i + vec3<f32>(0.0, 0.0, 1.0)), hash13(i + vec3<f32>(1.0, 0.0, 1.0)), u.x),
+              mix(hash13(i + vec3<f32>(0.0, 1.0, 1.0)), hash13(i + vec3<f32>(1.0, 1.0, 1.0)), u.x), u.y);
+  return mix(a, b, u.z);
+}
+// 3 octaves: the 4th costs 8 hashes per octave and only added grain finer than a star.
+fn fbm3(p : vec3<f32>) -> f32 {
+  var v = 0.0; var a = 0.5; var q = p;
+  for (var i = 0; i < 3; i = i + 1) {
+    v += a * vnoise3(q);
+    q = q * 2.07 + vec3<f32>(5.1, 11.3, 7.7);
+    a *= 0.5;
+  }
+  return v;
+}
 struct Field { well : array<vec4<f32>, 4>, pars : vec4<f32>, pars2 : vec4<f32> };
 `;
 
 SH.bg = SH.common + `
 @group(0) @binding(1) var<uniform> field : Field;
 
-// Stars are points, so their size must follow the pixel footprint instead of a fixed
-// fraction of a cell: the old sharp-in-cell-units dots were ~1/26 of a 160 px cell, so
-// the whole layer was statistically invisible (bg-only mean 0.049, sd 0.072, 56% black).
-// The azimuth wraps at atan2 = +/-pi, so the cell index is folded back into the grid -
-// otherwise a one-cell-wide band of missing stars shows up as a straight edge in the sky.
+// Stars are points, so their size follows the pixel footprint instead of a fixed fraction
+// of a cell (the original sharp-in-cell dots were ~1/26 of a 160 px cell, statistically
+// invisible: bg-only mean 0.049, sd 0.072, 56% black).
+//
+// The mapping matters as much as the size. Equirectangular (atan2/asin) squeezes every cell
+// into a ring at the poles, so looking steeply down draws a starburst; a cubic grid that the
+// sphere of directions passes through keeps the angular density uniform everywhere, and the
+// 27-cell search keeps a star whole when it sits on a cell boundary.
 fn starLayer(dir : vec3<f32>, scale : f32, thresh : f32, px : f32, gain : f32) -> vec3<f32> {
-  let sph = vec2<f32>(atan2(dir.z, dir.x) * 0.15915494 + 0.5,
-                      asin(clamp(dir.y, -1.0, 1.0)) * 0.31830989 + 0.5);
-  let g = sph * scale;
-  let cell = floor(g);
-  let fw = max(max(fwidth(g.x), fwidth(g.y)), 1e-5);
-  let rad2 = fw * fw * px * px * 0.6;
+  let p = dir * scale;
+  let cell = floor(p);
+  // One cell is 1/fw pixels wide, so a star that should cover px pixels has radius px*fw
+  // in cell units (inverting this turns the layer into a flat wash instead of dots).
+  let fw = max(fwidth(p.x), 1e-6);
+  let rad2 = px * px * fw * fw * 0.5;
   var acc = vec3<f32>(0.0);
-  for (var j = -1; j <= 1; j = j + 1) {
-    for (var i = -1; i <= 1; i = i + 1) {
-      let cc = cell + vec2<f32>(f32(i), f32(j));
-      let u = (cc.x / scale) - floor(cc.x / scale);
-      let w = vec2<f32>(u * scale, cc.y);
-      let h = hash21(w + vec2<f32>(scale, -scale));
-      if (h > thresh) {
-        let off = vec2<f32>(hash21(w * 1.7 + 3.1), hash21(w * 2.3 + 7.9));
-        let d = length(g - cc - 0.35 - 0.45 * off);
-        let b = exp(-(d * d) / rad2);
-        let tint = mix(vec3<f32>(0.55, 0.85, 1.0), vec3<f32>(1.0, 0.60, 0.95), hash21(w * 3.7));
-        acc += tint * b * (0.35 + 1.5 * h) * gain;
+  for (var k = -1; k <= 1; k = k + 1) {
+    for (var j = -1; j <= 1; j = j + 1) {
+      for (var i = -1; i <= 1; i = i + 1) {
+        let cc = cell + vec3<f32>(f32(i), f32(j), f32(k));
+        let h = hashCell(cc);
+        if (h > thresh) {
+          let off = vec3<f32>(hashCell(cc + vec3<f32>(7.1, 0.0, 0.0)),
+                              hashCell(cc + vec3<f32>(0.0, 11.7, 0.0)),
+                              hashCell(cc + vec3<f32>(0.0, 0.0, 17.3)));
+          let s = cc + vec3<f32>(0.15, 0.15, 0.15) + off * 0.7;
+          let d = s - p;
+          let b = exp(-dot(d, d) / rad2);
+          let tint = mix(vec3<f32>(0.55, 0.85, 1.0), vec3<f32>(1.0, 0.60, 0.95),
+                         hashCell(cc + vec3<f32>(3.3, 3.3, 3.3)));
+          acc += tint * b * (0.35 + 1.5 * h) * gain;
+        }
       }
     }
   }
@@ -678,19 +718,30 @@ fn starLayer(dir : vec3<f32>, scale : f32, thresh : f32, px : f32, gain : f32) -
 @fragment fn fsBg(in : VSOut) -> @location(0) vec4<f32> {
   // in.uv follows the texture convention (v grows downwards); the ray needs screen space.
   let uv = vec2<f32>(in.uv.x * 2.0 - 1.0, 1.0 - in.uv.y * 2.0);
-  let dir = normalize(cam.fwd.xyz + cam.right.xyz * (uv.x * cam.right.w) + cam.up.xyz * uv.y);
-  let ang = atan2(dir.z, dir.x);
-  let neb = fbm(vec2<f32>(ang * 1.9, dir.y * 3.1) + 0.35);
-  let neb2 = fbm(vec2<f32>(ang * 4.3 - 2.2, dir.y * 6.7));
+  // Both axes have to be scaled by tan(fov/2) - right.w is only the aspect. Dropping it made
+  // the sky a ~90 deg vertical FOV while the world renders at 50: the sky turned at less than
+  // half the world's rate, and any steep downward look pulled the pole into frame.
+  let tanh = cam.up.w;
+  let dir = normalize(cam.fwd.xyz + cam.right.xyz * (uv.x * cam.right.w * tanh) + cam.up.xyz * (uv.y * tanh));
+  let neb = fbm3(dir * 2.1);
+  let neb2 = fbm3(dir * 4.6 + vec3<f32>(3.7, 1.1, 2.3));
   var col = vec3<f32>(0.0035, 0.0075, 0.019);
   // Tight, low clouds: deep space has to stay dark so the neon reads as neon.
   let n1 = pow(max(neb - 0.44, 0.0) * 1.78, 1.35);
   col += mix(vec3<f32>(0.02, 0.11, 0.22), vec3<f32>(0.22, 0.03, 0.17), neb) * n1 * 0.60;
   let n2 = pow(max(neb2 - 0.52, 0.0) * 2.08, 1.55);
   col += vec3<f32>(0.02, 0.12, 0.14) * n2 * 0.32;
-  col += starLayer(dir, 130.0, 0.986, 2.1, 1.70);
-  col += starLayer(dir, 280.0, 0.972, 1.3, 0.70);
-  col += starLayer(dir, 560.0, 0.940, 0.85, 0.22);
+  // Three layers, sparse to dense and dim: the sky must stay darker than the neon objects
+  // in the field, or the asteroids and the stars compete for the same pixels.
+  //
+  // Gains are calibrated for the shared camera (see the ray above). Before tan(fov/2) was
+  // applied the sky sampled ~4.6x the solid angle per pixel, so every layer was that much
+  // denser on screen - the "stars compete with the asteroids" review. Fixing the projection
+  // removed the density, so per-star brightness went up instead: fewer, crisper points, and
+  // smaller radii than the oversampled version had.
+  col += starLayer(dir, 115.0, 0.9948, 1.45, 3.10);
+  col += starLayer(dir, 240.0, 0.9905, 1.05, 1.35);
+  col += starLayer(dir, 480.0, 0.9895, 0.78, 0.34);
   var pot = 0.0;
   for (var i = 0; i < 4; i = i + 1) {
     let s = field.well[i];

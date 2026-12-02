@@ -98,19 +98,60 @@ function brightCentroid(file, f, thresh) {
 }
 
 // Band statistics for a horizontal strip (fractions of the height). `stars` counts
-// pixels bright enough to be a resolved point source rather than nebulosity.
-function bandStats(file, y0f, y1f, starLuma) {
+// pixels bright enough to be a resolved point source rather than nebulosity, `blobs`
+// counts the points themselves (local maxima with a tiny deterministic tie-break, so a
+// 3-pixel star is counted once instead of three times).
+function bandStats(file, y0f, y1f, starLuma, x0f, x1f) {
   const im = decode(file);
   const y0 = Math.floor(y0f * im.h), y1 = Math.ceil(y1f * im.h);
+  const xa = Math.floor((x0f === undefined ? 0 : x0f) * im.w);
+  const xb = Math.ceil((x1f === undefined ? 1 : x1f) * im.w);
+  const thr = starLuma === undefined ? 0.45 : starLuma;
   const lum = (o) => (0.2126 * im.data[o] + 0.7152 * im.data[o + 1] + 0.0722 * im.data[o + 2]) / 255;
-  let n = 0, s = 0, s2 = 0, stars = 0;
-  for (let y = y0; y < y1; y++) for (let x = 0; x < im.w; x++) {
-    const l = lum((y * im.w + x) * im.ch);
+  let n = 0, s = 0, s2 = 0, stars = 0, blobs = 0;
+  for (let y = y0; y < y1; y++) for (let x = xa; x < xb; x++) {
+    const o = (y * im.w + x) * im.ch;
+    const l = lum(o);
     n++; s += l; s2 += l * l;
-    if (l > (starLuma === undefined ? 0.45 : starLuma)) stars++;
+    if (l > thr) {
+      stars++;
+      const score = (ox, oy) => lum((oy * im.w + ox) * im.ch) + 1e-7 * (((ox * 7 + oy * 13) % 5));
+      const c = score(x, y);
+      let peak = true;
+      for (let dy = -1; dy <= 1 && peak; dy++) for (let dx = -1; dx <= 1; dx++) {
+        if (!dx && !dy) continue;
+        const px = x + dx, py = y + dy;
+        if (px < 0 || px >= im.w || py < 0 || py >= im.h) continue;
+        if (score(px, py) > c) { peak = false; break; }
+      }
+      if (peak) blobs++;
+    }
   }
   const mean = s / n;
-  return { mean, sd: Math.sqrt(Math.max(0, s2 / n - mean * mean)), stars, n };
+  return { mean, sd: Math.sqrt(Math.max(0, s2 / n - mean * mean)), stars, blobs, n };
+}
+
+// Best horizontal shift (px) that lines two frames up, by sum of absolute differences over
+// a box. Used to check that the sky rotates at the rate the projection says it should.
+function bestShift(fileA, fileB, box, maxShift) {
+  const a = decode(fileA), b = decode(fileB);
+  const x0 = Math.floor(box[0] * a.w), x1 = Math.ceil(box[2] * a.w);
+  const y0 = Math.floor(box[1] * a.h), y1 = Math.ceil(box[3] * a.h);
+  const lum = (im, o) => (0.2126 * im.data[o] + 0.7152 * im.data[o + 1] + 0.0722 * im.data[o + 2]) / 255;
+  let best = null;
+  for (let s = -maxShift; s <= maxShift; s++) {
+    let acc = 0, n = 0;
+    for (let y = y0; y < y1; y += 2) for (let x = x0; x < x1; x += 2) {
+      const oA = (y * a.w + x) * a.ch;
+      const xB = x + s;
+      if (xB < 0 || xB >= a.w) { acc += 2; n++; continue; }
+      acc += Math.abs(lum(a, oA) - lum(b, (y * b.w + xB) * b.ch));
+      n++;
+    }
+    const sad = acc / Math.max(1, n);
+    if (best === null || sad < best.sad) best = { shift: s, sad };
+  }
+  return best;
 }
 
 // B12: the camera may change what is drawn, never where the probe goes.
@@ -154,7 +195,10 @@ const dragFracScript = (fx, fy) => `(function () {
 
 async function run(add, opts) {
   opts = opts || {};
-  const OUT = opts.out || path.join(ROOT, '_test');
+  // The environment runs `npm test` after every edit while a manual run may still be up,
+  // and both capture into the same folder - one process deleting the other's PNGs showed up
+  // as a flaky B18. Give every process its own directory.
+  const OUT = opts.out || path.join(ROOT, '_test-' + process.pid);
   const FILE = opts.file || path.join(ROOT, 'index.html');
   const [W, H] = (opts.size || process.env.ORBIT_TEST_SIZE || '800x500').split('x').map(n => parseInt(n, 10));
   fs.mkdirSync(OUT, { recursive: true });
@@ -397,7 +441,12 @@ async function run(add, opts) {
     //     invisible to every other assertion here, and it mirrors aim input too.
     await b.eval('__game.hud(false); __game.layers.forecast = false; __game.layers.bg = false;' +
                  ' __game.layers.grid = false; __game.setLevel(1); __game.retry(); __game.resetCam(); __game.hideOverlay();');
-    await sleep(450);
+    // resetCam leaves the follow camera easing; freeze it before comparing project() with a
+    // capture, otherwise the two samples are taken from two different cameras and the miss
+    // grows with frame time (it reached 7.4 px while another browser run shared the GPU).
+    await sleep(900);
+    await b.eval('(function () { const c = __game.camState(); __game.setCam(c.yaw, c.pitch, c.dist); })()');
+    await sleep(200);
     const mark = JSON.parse(await b.eval(`(function () {
       const s = __game.getStats(), p = __game.project(s.x, s.y, s.z);
       const r = __game.miniRect();
@@ -447,17 +496,56 @@ async function run(add, opts) {
     await b.eval('(__game.hud(false), __game.layers.grid = false, __game.layers.glow = false,' +
                  ' __game.layers.bloom = false, __game.layers.mini = false,' +
                  ' __game.layers.trail = false, __game.layers.forecast = false, true)');
+    await b.eval('__game.setFrame(0)');                    // a fixed camera, so the numbers repeat
     await sleep(320);
     await b.screenshot(path.join(OUT, 'sky.png'), 'png');
     const sky = bandStats(path.join(OUT, 'sky.png'), 0, 0.42);
+    //
+    // What is gated, and why not sd: the invisible-sky bug and a correct sky can share an
+    // sd (both landed near 0.07) because a starfield is a handful of bright pixels in a dark
+    // strip - sd measures the ratio, not the number of stars. So the load-bearing gates are
+    // the point-source counts: blobs (distinct maxima) and stars (pixels per point).
+    // The bug had "a couple of dots"; anything drawn on the current curve gives hundreds.
+    // sd >= 0.05 and mean > 0.02 still catch a flat wash or a black layer.
+    add('B21 the background layer draws a real starfield, not an empty wash',
+        sky.blobs >= 100 && sky.stars >= 600 && sky.sd >= 0.05 && sky.mean > 0.02 && sky.mean < 0.4,
+        'sky strip (top 42%, bg layer only) mean=' + sky.mean.toFixed(4) + ' sd=' + sky.sd.toFixed(3) +
+        ', ' + sky.blobs + ' distinct points spanning ' + sky.stars + ' pixels above l=0.45 of ' + sky.n);
+
+    // B22 the sky has to run on the same camera as the world. Rotating the eye by dYaw moves
+    //     the horizon by W / (2·aspect·tan(fov/2)) px; the sky shader once forgot tan(fov/2)
+    //     and slid at less than half that rate, so the stars lagged the grid behind them.
+    const cam0 = JSON.parse(await b.eval('JSON.stringify(__game.camState())'));
+    const fovRad = await b.eval('__game.CFG.fov');       // CFG.fov is already radians
+    await b.eval('__game.setCam(' + (cam0.yaw + 0.05).toFixed(6) + ', ' + cam0.pitch + ', ' + cam0.dist + ')');
+    await sleep(320);
+    await b.screenshot(path.join(OUT, 'sky-yaw.png'), 'png');
+    const shift = bestShift(path.join(OUT, 'sky.png'), path.join(OUT, 'sky-yaw.png'),
+                            [0.25, 0.42, 0.75, 0.58], 70);
+    // A yaw orbit rotates the sky about the world vertical: at the image centre the motion is
+    // pxPerRad·dYaw·cos(pitch), because only the component of that axis perpendicular to the
+    // view direction displaces the centre.
+    const wantShift = info.size[0] / (2 * (info.size[0] / info.size[1]) * Math.tan(fovRad / 2))
+                    * 0.05 * Math.cos(cam0.pitch);
+    add('B22 the sky turns at the rate the projection says (one shared camera)',
+        Math.abs(shift.shift) >= 0.8 * wantShift && Math.abs(shift.shift) <= 1.25 * wantShift,
+        'yaw +0.05 rad moved the starfield ' + shift.shift + ' px, the projection wants ' +
+        wantShift.toFixed(1) + ' px (SAD ' + shift.sad.toFixed(4) + ')');
+
+    // B23 ...and it must not pile up at the poles. At the steepest look-down the nadir sits
+    //     in the lower third; equirectangular stars squeeze into a ring there (a visible
+    //     starburst), a direction-mapped field does not.
+    await b.eval('__game.setCam(' + cam0.yaw.toFixed(6) + ', 1.45, ' + cam0.dist + ')');
+    await sleep(320);
+    await b.screenshot(path.join(OUT, 'sky-down.png'), 'png');
+    const low = bandStats(path.join(OUT, 'sky-down.png'), 0.66, 1.0);
+    const high = bandStats(path.join(OUT, 'sky-down.png'), 0.0, 0.34);
+    add('B23 no polar pile-up: star density is even at the steepest look-down',
+        low.mean > 0.005 && low.stars <= 2.2 * Math.max(60, high.stars),
+        'steep look-down, stars/px below=' + (low.stars / low.n).toFixed(4) +
+        ' above=' + (high.stars / high.n).toFixed(4) + ' (nadir is inside the lower band)');
     await b.eval('(__game.layers.grid = true, __game.layers.glow = true, __game.layers.bloom = true,' +
                  ' __game.layers.mini = true, __game.layers.trail = true, true)');
-    // Gates are set where the broken build landed (whole-layer sd 0.072, a couple of
-    // visible dots) so a regression to cell-sized dots turns this red again.
-    add('B21 the background layer draws a real starfield, not an empty wash',
-        sky.sd >= 0.08 && sky.stars >= 400 && sky.mean > 0.02 && sky.mean < 0.4,
-        'sky strip (top 42%, bg layer only) mean=' + sky.mean.toFixed(4) + ' sd=' + sky.sd.toFixed(3) +
-        ', ' + sky.stars + ' resolved points (pixels above l=0.45) of ' + sky.n);
 
     smallDrag = JSON.parse(await b.eval(dragFracScript(-0.19, -0.07)));
     add('B7 no console errors or page exceptions', b.errors.length === 0,
