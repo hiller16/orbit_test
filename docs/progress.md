@@ -1,7 +1,7 @@
 # ORBIT DRIFT — 進度紀錄（orbit/）
 
-> 更新時間：2026-12-02（WP1–WP5、WP7 完成；WP6 僅剩 minimap 備選；WP8 critic 第 2 輪完成）。
-> 階段：**可玩、全綠（34/34），C1/C2/C3 達標；剩 HUD 截圖覆核、三關平衡、README**。
+> 更新時間：2026-12-02（WP1–WP5、WP7–WP9 完成；WP6 僅剩 minimap 備選）。
+> 階段：**可玩、全綠（38/38），C1/C2/C3 達標，三關平衡已用腳本飛行驗證，README 已交付**。
 > 交付物將是單一自含的 `orbit/index.html`（WebGPU、全程序化、無引擎）。
 > 本專案與根目錄的 Kelp Cathedral 海底場景完全分離；根目錄唯一的改動是
 > `package.json` 的 `test` 指向 `orbit/tests/verify.js`（舊場景測試保留為 `npm run test:kelp`）。
@@ -22,7 +22,7 @@
   - **蟲洞 3D 框架變換**（4 組任意朝向）：速率差 **0.00**、A→B→A 往返 **2.54e-16**、
     `dot(v_out,n_B) = −dot(v_in,n_A)` 誤差 **1.11e-16** → 變換式定案 `M = R_B·diag(−1,+1,−1)·R_Aᵀ`。
 - **驗收骨架**：`tests/verify.js`（TAP）＝靜態階段（計畫 WP 表／驗收表齊全、index.html 自含、
-  體積、內嵌 JS 語法）＋ `tests/physics.js`（A1–A9）＋ `tests/browser.js`（B3–B12），一次跑完。
+  體積、內嵌 JS 語法）＋ `tests/physics.js`（A1–A9）＋ `tests/browser.js`（B3–B14），一次跑完。
 - **WP1 骨架**：WebGPU init、resize/dpr、3D 透視軌道相機（手寫 4×4，無套件）、星野＋星雲背景、
   扭曲引力網格（等勢線用 log 間距）、球體精靈（恒星／黑洞／小行星／蟲洞／目標／探測器／粒子）、
   加性粒子尾跡與虛線預測、6 個 render pass（bg→grid→sprite/seg→bright→blur×2→composite）、
@@ -33,8 +33,12 @@
   蟲洞 `M = R_B·diag(−1,+1,−1)·R_Aᵀ`，切向偏移用同一旋轉（保持往返恆等）。
 - **WP4 環形緩衝＋逆流**：4096 步 ×（8 doubles + 8 floats）預配置、push/pop、`overwrites` 計數、
   燃料回收、trail 斷點（蟲洞跳躍不連線）、逆流時關閉碰撞並鎖相機追焦。
-- **WP5 三關**：L1 單星彈弓、L2 雙星＋蟲洞越牆、L3 移動黑洞＋2 斥力球；★ 以發射次數／用時／
-  逆流用量計（規則寫在 `showResult()` 註解）；`1/2/3`、`R`、`←/→` 可用。
+- **WP5 三關＋平衡**：L1 單星彈弓、L2 雙星＋蟲洞越牆、L3 移動黑洞＋2 斥力球；
+  時間額度改成 `time = 34/42/58 s`（原本 60/80/100 太鬆，逆流幾乎不必要），
+  `par` 直接取自 `tests/physics.js` 搜尋器找到的參考航線（6.7／9.3／13.6 s）並顯示在開場與結算；
+  ★ 規則＝「一次發射 ＋ 用時 ≤ 2.5×par ＋ 逆流用量 ≤ par」（`starCount()`）。
+  **B14** 在瀏覽器用同一組解飛完三關：6.67 s／9.34 s／13.57 s，都還剩 80.4／77.8／76.6 能量，
+  代表「可達」與「額度夠」同時成立；`1/2/3`、`R`、`←/→` 可用。
 - **WP6（部分）**：`?hide=grid,bg,glow,bloom,trail,forecast` 圖層 A/B；6 個 critic frames
   （`?frame=0..5`，每個自帶相機角度與腳本飛行）。**尚未做**：minimap（計畫 §2.7 備選）。
 - **WP7 完成**：C1、C2、C3 全達標。C3 用 submit-fence（本機 WebGPU 無 timestamp-query）：
@@ -50,27 +54,28 @@
 
 | 項目 | 實測 | 門檻 |
 |---|---|---|
-| `npm test` | **34/34 全綠**（靜態 7＋物理 A1–A9 共 10＋瀏覽器 B3–B12 共 17） | 全綠 |
+| `npm test` | **38/38 全綠**（靜態 7＋物理 A1–A9 共 10＋瀏覽器 B3–B14 共 21） | 全綠 |
 | A1 RK4 能量漂移（3D 傾斜軌道 20 週期） | 6.15e-12 | ≤ 1e-8 |
 | A9 角動量漂移 | 7.19e-13（Euler 1.88e-1） | ≤ 1e-9 |
 | A4 CCD（單步 14 倍星半徑） | 0 穿透，命中時刻與解析解一致 | 0 穿透 |
 | A5 蟲洞 | 速率差 0、往返 1.2e-15 | < 1e-12 |
 | A7 逆流 500 步 | 逐步位置誤差 0 | ≤ 1e-9 |
 | B8 逆流閃爍 | 8 張連續截圖平均亮度最大相鄰差 **0.0052**、`auditRewind(300)=0` | ≤ 0.05 |
-| B10 過關 | 飛行 7.59 s、剩餘能量 87.3、★ 3 顆、面板數值齊全 | WON＋面板 |
+| B10 過關 | 飛行 6.67 s（par 6.7 s）、剩餘能量 80.4、★ 3 顆、面板數值齊全 | WON＋面板 |
+| B14 三關可在自身額度內通關 | 6.67／9.34／13.57 s，剩餘能量 80.4／77.8／76.6 | 三關皆 WON |
 | C1 幀時間（1920×1200，關 vsync） | **avg 6.57 ms、p50 6.5、p99 7.3、p99.9 7.5、max 16.7**、0.1% low 59.9 fps | avg ≤ 11、p99 ≤ 20 |
 | C2 零配置 | 300 幀 `usedJSHeapSize` 增長 **0 MB** | ≤ 8 MB |
 | C3 per-pass GPU（1920×1200，submit-fence） | bg+grid 0.959／glow 0.074／bright 0.078／blurH 0.011／blurV 0.019／composite 0.122，**總和 1.262 ms** | 總和 ≤ 8 ms |
-| 體積 | raw **89.8 KiB** / minified **63.2 KiB** / gzip **22.3 KiB** | ≤ 200 KiB（目標 ≤ 120） |
+| 體積 | raw **97.2 KiB** / minified **67.0 KiB** / gzip **23.4 KiB** | ≤ 200 KiB（目標 ≤ 120） |
 
 ## 3. 驗證指令
 
 ```
 cd C:\project_02
-npm.cmd test                      # 34/34：靜態 + A1–A9 + B3–B12（會開無頭 Edge，約 20 s）
+npm.cmd test                      # 38/38：靜態 + A1–A9 + B3–B14（會開無頭 Edge，約 25 s）
 npm.cmd run test:kelp             # 舊海底場景的 17 項測試（不受本專案影響）
 node orbit\tests\physics.js       # 只跑 A1–A9（TAP，不需瀏覽器）
-node orbit\tests\browser.js       # 只跑 B3–B12；ORBIT_TEST_SIZE=1920x1200 可改解析度
+node orbit\tests\browser.js       # 只跑 B3–B14；ORBIT_TEST_SIZE=1920x1200 可改解析度
 node tools\check.js orbit\index.html          # 語法＋自含＋raw/min/gzip
 node tools\mdcheck.js orbit\docs\plans\01-nbody-orbit.md orbit\docs\progress.md
 node orbit\tools\shoot.js --size 1280x800 --scale 0.6 --out _shots   # 6 張 critic frames
@@ -106,11 +111,11 @@ node orbit\probes\phys3d.js       # 計畫期的 3D 守恆／成本／蟲洞探�
    跑過 `profilePasses()` 之後才會變成實測總和，不再顯示假的 0.00。
 3. **minimap（計畫 §2.7 備選）**：同一 pass 用第二個 viewport 畫頂視縮影，幫玩家定位離面目標；
    若加上，記得同步 B6 的非空白斷言。
-4. **平衡**：三關的 `time`/`vCap`/`maxSpeed`/★ 門檻尚未用實際遊玩迴圈校過
-   （`tests/physics.js` 的 solver 只證明「可達」，不代表手感好）。
-5. **殘留小瑕疵（第 3 輪再看）**：rewind 幀底部仍有一小簇淡線狀偽影（可能是目標光柱＋環
+4. **平衡已做（見上方 WP5 與 B14）**：時間額度收緊、par 取自求解器、★ 規則寫進 `starCount()`，
+   並用 B14 在瀏覽器實際飛完三關守著。手感（拖曳靈敏度 `gain`、`vmax`）仍未由真人試玩校過。
+5. **README 已交付**：`orbit/README.md`（玩法、按鍵、URL 參數、開發指令、實測數字、已知限制）。
+6. **殘留小瑕疵（第 3 輪再看）**：rewind 幀底部仍有一小簇淡線狀偽影（可能是目標光柱＋環
    在逆流相機角度下的重疊），以及 horizon 下方大片黑暗（星雲太淡，考慮加一條地平線光帶）。
-6. **WP9 交付**：`orbit/README.md`（玩法、URL 參數、指令、體積與效能數字）＋更新本檔。
 
 ## 5. 接手必讀
 

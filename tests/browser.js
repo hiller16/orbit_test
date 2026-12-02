@@ -171,12 +171,13 @@ async function run(add, opts) {
     // B10 docking: the launch the Node solver found really clears sector 1 in the browser.
     await b.eval('__game.setLevel(1); __game.retry(); __game.launch(' + vx.toFixed(6) + ', ' + vy.toFixed(6) + ', ' + vz.toFixed(6) + '); __game.fastForward(2000);');
     const won = JSON.parse(await b.eval('JSON.stringify([__game.state, document.getElementById("result").style.display, ' +
-      'document.getElementById("rStars").textContent.length, document.getElementById("rTime").textContent, ' +
-      'document.getElementById("rEnergy").textContent])'));
+      'Array.from(document.getElementById("rStars").textContent).filter(c => c.charCodeAt(0) === 0x2605).length, ' +
+      'document.getElementById("rTime").textContent, document.getElementById("rEnergy").textContent, ' +
+      'document.getElementById("rPar").textContent, document.getElementById("rShots").textContent])'));
     add('B10 docking opens the result panel with a full score sheet',
-        won[0] === 'WON' && won[1] === 'block' && won[2] === 3 && /s$/.test(won[3]),
-        'state ' + won[0] + ', panel ' + (won[1] || 'hidden') + ', stars ' + won[2] +
-        ' glyphs, flight ' + won[3] + ', energy ' + won[4]);
+        won[0] === 'WON' && won[1] === 'block' && won[2] === 3 && /s$/.test(won[3]) && /s$/.test(won[5]) && won[6] === '1',
+        'state ' + won[0] + ', panel ' + (won[1] || 'hidden') + ', ' + won[2] + '/3 stars for a first-try solver ' +
+        'flight, flight ' + won[3] + ' vs par ' + won[5] + ', launches ' + won[6] + ', energy ' + won[4]);
 
     // B11 the three sectors contain what the plan promises.
     const lvl = JSON.parse(await b.eval('JSON.stringify([1,2,3].map(i => __game.levelInfo(i)))'));
@@ -206,6 +207,21 @@ async function run(add, opts) {
     add('B13 HUD panels never overlap', clash.length === 0,
         clash.length ? clash.join(', ') + ' at ' + W + 'x' + H + ' ' + JSON.stringify(boxes)
                      : '6 panels disjoint at ' + W + 'x' + H);
+
+    // B14 balance: with the time-energy budget each sector ships, the route the Node
+    // solver finds has to clear it in the browser too - first try, no rewinding.
+    const clear = [];
+    for (let i = 0; i < 3; i++) {
+      const s = require('./physics.js').solveLevel(i).best;
+      const v = [s.sp * Math.cos(s.el) * Math.sin(s.az), s.sp * Math.sin(s.el), s.sp * Math.cos(s.el) * Math.cos(s.az)];
+      const r = JSON.parse(await b.eval('__game.setLevel(' + (i + 1) + '); __game.retry();' +
+        '__game.launch(' + v.map(n => n.toFixed(9)).join(',') + '); __game.fastForward(20000);' +
+        'JSON.stringify([__game.state, __game.getStats().flight, __game.getStats().fuel])'));
+      clear.push(r);
+      add('B14 sector ' + (i + 1) + ' is clearable inside its own time-energy budget',
+          r[0] === 'WON' && r[1] > 0 && r[2] > 0,
+          r[0] + ' after ' + r[1].toFixed(2) + ' s with ' + r[2].toFixed(1) + ' energy left of 100');
+    }
 
     // B7 nothing complained.
     add('B7 no console errors or page exceptions', b.errors.length === 0,

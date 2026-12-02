@@ -115,6 +115,7 @@
   <div class="stars" id="rStars">&#9733;&#9733;&#9733;</div>
   <table><tbody>
     <tr><td class="k">flight time</td><td class="n" id="rTime">0.00 s</td></tr>
+    <tr><td class="k">par route</td><td class="n" id="rPar">--</td></tr>
     <tr><td class="k">launches</td><td class="n" id="rShots">0</td></tr>
     <tr><td class="k">time reversed</td><td class="n" id="rRewind">0.00 s</td></tr>
     <tr><td class="k">energy left</td><td class="n" id="rEnergy">0.0</td></tr>
@@ -137,6 +138,7 @@
       <li><b>R</b> retry &middot; <b>1/2/3</b> sector &middot; <b>F</b> free camera &middot; <b>C</b> reset camera &middot; <b>H</b> HUD</li>
     </ul>
     <div class="go"><button id="bStart">BEGIN</button></div>
+    <div class="sub" style="margin:14px 0 0" id="overBest"></div>
   </div>
 </div>
 
@@ -519,7 +521,9 @@ const LEVELS = [
   {
     name: 'SINGLE STAR SLINGSHOT',
     hint: 'drag to aim \u2014 the arc must bend around the star',
-    time: 60, vCap: 2.2,
+    // time = seconds of flight the time-energy bar buys for ONE launch; par = the route the
+    // solver in tests/physics.js found (it is the reference a human should be scored against).
+    time: 34, par: 6.7, vCap: 2.2,
     start: [-7.5, 0.0, 0.0],
     bodies: [
       { x: 0, y: 0, z: 0, m: 1.0, r: 0.9, kind: 0 },
@@ -535,7 +539,7 @@ const LEVELS = [
   {
     name: 'BINARY FIGURE-EIGHT',
     hint: 'thread the two stars, then take the wormhole over the wall',
-    time: 80, vCap: 1.5,
+    time: 42, par: 9.3, vCap: 1.5,
     start: [-8.2, 0.0, 2.4],
     bodies: [
       { x: -1.6, y: 0.0, z: 0.0, m: 0.60, r: 0.62, kind: 0 },
@@ -554,7 +558,8 @@ const LEVELS = [
   {
     name: 'WANDERING BLACK HOLE',
     hint: 'time the black hole \u2014 the repulsors slow you down for capture',
-    time: 100, vCap: 0.9,
+    time: 58, par: 13.6, vCap: 0.9,
+
     start: [-7.8, 1.2, -3.0],
     bodies: [
       { x: -1.0, y: 0.0, z: 0.6, m: 0.62, r: 0.58, kind: 0 },
@@ -1157,6 +1162,7 @@ function loadLevel(i) {
   G.goal = L.goal;
   w.goal = { x: L.goal.x, y: L.goal.y, z: L.goal.z, r: L.goal.r, vCap: L.vCap };
   G.world = w;
+  G.shots = 0;                       // per-sector try counter (retry keeps it)
   G.movingSrc = L.bodies.some(b => !!b.path);
   G.drain = CFG.energy / L.time;
   resetProbe();
@@ -1650,15 +1656,29 @@ async function profilePasses(n, copies) {
 const H = {};
 ['fps', 'ms', 'gpu', 'phys', 'tV', 'tA', 'tE', 'tL', 'tY', 'tG', 'tS', 'tH',
  'barFill', 'barNum', 'barRate', 'msg', 'result', 'rTitle', 'rStars', 'rTime',
- 'rShots', 'rRewind', 'rEnergy', 'rPortals', 'over', 'bar'].forEach(id => { H[id] = document.getElementById(id); });
+ 'rShots', 'rRewind', 'rEnergy', 'rPortals', 'rPar', 'over', 'bar'].forEach(id => { H[id] = document.getElementById(id); });
 let msgT = 0;
 function setMsg(t) { H.msg.textContent = t; msgT = 3.5; }
 function hideResult() { H.result.style.display = 'none'; }
+// Star rule (the brief leaves it open): three stars means a clean first try.
+//   -1 if the sector needed more than one launch (retrying counts)
+//   -1 if the flight took more than 2.5x the route the Node solver finds
+//   -1 if the player rewound more than a par-length stretch of time
+// Docking at all is worth a star, so it never drops below one.
+function starCount() {
+  const par = G.levelDef.par || 10;
+  let s = 3;
+  if (G.shots > 1) s--;
+  if (G.flightTime > par * 2.5) s--;
+  if (G.rewindSec > par) s--;
+  return clamp(s, 1, 3);
+}
 function showResult() {
-  const left = clamp(G.fuel / CFG.energy, 0, 1);
-  const stars = clamp(1 + Math.round(left * 2), 1, 3);
+  const left = clamp(G.fuel / CFG.energy, 0, 1), par = G.levelDef.par || 10;
+  const stars = starCount();
   H.rStars.textContent = '\u2605'.repeat(stars) + '\u2606'.repeat(3 - stars);
   H.rTime.textContent = G.flightTime.toFixed(2) + ' s';
+  H.rPar.textContent = par.toFixed(1) + ' s';
   H.rShots.textContent = String(G.shots);
   H.rRewind.textContent = G.rewindSec.toFixed(2) + ' s';
   H.rEnergy.textContent = (left * 100).toFixed(1);
@@ -1768,6 +1788,10 @@ function bindInput() {
   on('bNext', () => nextLevel());
   on('bAgain', () => { retry(); });
   on('bGo', () => nextLevel());
+  // one-off: the reference route times are the ones tests/physics.js searches for,
+  // so the star thresholds on screen match what the harness asserts.
+  const best = document.getElementById('overBest');
+  if (best) best.textContent = 'PAR  ' + LEVELS.map((l, i) => (i + 1) + ': ' + (l.par || 0).toFixed(1) + ' s').join('   ');
 }
 function resetCam() {
   cam.yaw = -0.55; cam.pitch = 0.55; cam.dist = CFG.dist; cam.follow = true;
@@ -1884,6 +1908,7 @@ function getStats() {
   PHYS.accel(G.world, G.simTime, s[0], s[1], s[2], tmpAim);
   statsOut.al = Math.hypot(tmpAim[0], tmpAim[1], tmpAim[2]);
   statsOut.fuel = G.fuel; statsOut.ring = ring.count; statsOut.overwrites = ring.overwrites;
+  statsOut.flight = G.flightTime; statsOut.rewound = G.rewindSec; statsOut.shots = G.shots;
   statsOut.spr = sprN; statsOut.seg = segN; statsOut.jumps = G.jumps; statsOut.errors = ERRORS.length;
   return statsOut;
 }

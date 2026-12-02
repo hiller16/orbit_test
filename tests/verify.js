@@ -114,7 +114,7 @@ function staticChecks() {
   });
   const failed = tests.filter(t => !t.ok).length;
   console.log('# ' + (tests.length - failed) + '/' + tests.length + ' passed  (static + physics A1-A9' +
-              (fs.existsSync(path.join(ROOT, 'tests', 'browser.js')) ? ' + browser B3-B12)' : ')') +
+              (fs.existsSync(path.join(ROOT, 'tests', 'browser.js')) ? ' + browser B3-B14)' : ')') +
               (failed ? '  ' + failed + ' FAILED' : ''));
   process.exitCode = failed ? 1 : 0;
 })().catch(e => {
