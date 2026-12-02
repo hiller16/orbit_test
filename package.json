@@ -1,0 +1,8 @@
+{
+  "name": "orbit-drift",
+  "private": true,
+  "scripts": {
+    "check": "node tools/check.js",
+    "test": "node tests/verify.js"
+  }
+}
