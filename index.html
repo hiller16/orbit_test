@@ -1,0 +1,1743 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ORBIT DRIFT — N-body gravity &amp; time reversal</title>
+<style>
+  :root {
+    --cyan: #35f2ff; --mag: #ff2bd6; --amber: #ffc24a; --ink: #04060f;
+    --panel: rgba(6, 12, 26, 0.62); --edge: rgba(53, 242, 255, 0.35);
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: var(--ink); overflow: hidden; }
+  body { font: 12px/1.45 "Cascadia Mono", "Consolas", ui-monospace, monospace; color: #cfefff; }
+  #c { position: absolute; inset: 0; width: 100%; height: 100%; display: block; cursor: crosshair; }
+  .hud { position: absolute; z-index: 5; pointer-events: none; }
+  .panel {
+    background: var(--panel); border: 1px solid var(--edge); padding: 7px 10px;
+    box-shadow: 0 0 18px rgba(53, 242, 255, 0.10) inset, 0 0 12px rgba(0, 0, 0, 0.5);
+    backdrop-filter: blur(2px); clip-path: polygon(0 6px, 6px 0, 100% 0, 100% calc(100% - 6px), calc(100% - 6px) 100%, 0 100%);
+  }
+  .k { color: #6fd8e8; letter-spacing: 0.10em; text-transform: uppercase; font-size: 10px; }
+  .v { color: #eafcff; font-size: 13px; }
+  .mag { color: var(--mag); } .amb { color: var(--amber); }
+  #lvl { top: 14px; left: 14px; min-width: 220px; }
+  #lvl .name { font-size: 15px; color: var(--cyan); letter-spacing: 0.16em; text-shadow: 0 0 10px rgba(53,242,255,.55); }
+  #lvl .hint { color: #8fb6c8; font-size: 10px; }
+  #perf { top: 14px; right: 14px; text-align: right; min-width: 150px; }
+  #tele { left: 14px; bottom: 14px; min-width: 250px; }
+  #tele td { padding: 0 6px 0 0; }
+  #tele td.n { text-align: right; color: #eafcff; font-variant-numeric: tabular-nums; }
+  #bar { left: 50%; transform: translateX(-50%); bottom: 18px; width: 460px; }
+  #bar .track { height: 12px; border: 1px solid var(--edge); background: rgba(3, 8, 18, 0.75); position: relative; overflow: hidden; }
+  #bar .fill { position: absolute; inset: 0 auto 0 0; width: 100%;
+    background: linear-gradient(90deg, rgba(53,242,255,.85), rgba(255,43,214,.85)); box-shadow: 0 0 14px rgba(53,242,255,.5); }
+  #bar.rev .fill { background: linear-gradient(90deg, rgba(255,194,74,.95), rgba(53,242,255,.9)); }
+  #bar .lab { display: flex; justify-content: space-between; font-size: 10px; color: #8fb6c8; }
+  #msg { left: 50%; transform: translateX(-50%); bottom: 64px; color: var(--amber);
+    text-shadow: 0 0 12px rgba(255,194,74,.5); letter-spacing: .08em; white-space: nowrap; }
+  #btns { right: 14px; bottom: 14px; display: flex; gap: 8px; pointer-events: auto; }
+  button {
+    font: inherit; letter-spacing: .12em; text-transform: uppercase; color: #cdf3ff;
+    background: rgba(8, 18, 34, 0.8); border: 1px solid var(--edge); padding: 6px 11px; cursor: pointer;
+  }
+  button:hover { color: #fff; border-color: var(--cyan); box-shadow: 0 0 14px rgba(53,242,255,.35); }
+  button[disabled] { opacity: .35; cursor: default; }
+  #result { left: 50%; top: 50%; transform: translate(-50%, -50%); min-width: 330px; display: none; text-align: center; }
+  #result h2 { margin: 0 0 6px; font-size: 20px; color: var(--cyan); letter-spacing: .22em; }
+  #result .stars { font-size: 22px; color: var(--amber); letter-spacing: .3em; }
+  #result table { margin: 8px auto; border-collapse: collapse; }
+  #result td { padding: 1px 8px; } #result td.n { text-align: right; color: #eafcff; }
+  #result .row { margin-top: 10px; pointer-events: auto; }
+  #over { left: 0; right: 0; top: 0; bottom: 0; display: flex; align-items: center; justify-content: center;
+    background: radial-gradient(ellipse at center, rgba(6,14,30,.62), rgba(2,4,10,.92)); z-index: 9; }
+  #over .card { max-width: 640px; padding: 22px 26px; }
+  #over h1 { margin: 0 0 4px; font-size: 30px; letter-spacing: .34em; color: var(--cyan);
+    text-shadow: 0 0 24px rgba(53,242,255,.55); }
+  #over .sub { color: var(--mag); letter-spacing: .18em; font-size: 11px; margin-bottom: 14px; }
+  #over ul { margin: 8px 0 0 18px; padding: 0; } #over li { margin: 2px 0; color: #b9ddef; }
+  #over .go { margin-top: 16px; pointer-events: auto; }
+  #err { left: 0; right: 0; top: 40%; text-align: center; color: #ff7b7b; display: none; }
+  .hidden { display: none !important; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+
+<div id="lvl" class="hud panel">
+  <div class="k">Sector <span id="lvlNo">1</span> / 3</div>
+  <div class="name" id="lvlName">SINGLE STAR SLINGSHOT</div>
+  <div class="hint" id="lvlHint">drag to aim &mdash; release to launch</div>
+</div>
+
+<div id="perf" class="hud panel">
+  <div class="k">Frame</div>
+  <div class="v"><span id="fps">--</span> fps &middot; <span id="ms">--</span> ms</div>
+  <div class="k">GPU <span id="gpu">--</span> ms &middot; phys <span id="phys">--</span> ms</div>
+</div>
+
+<table id="tele" class="hud panel"><tbody>
+  <tr><td class="k">speed |v|</td><td class="n" id="tV">0.000</td><td class="k">gravity |a|</td><td class="n" id="tA">0.000</td></tr>
+  <tr><td class="k">energy E</td><td class="n" id="tE">0.000</td><td class="k">ang.mom |L|</td><td class="n" id="tL">0.000</td></tr>
+  <tr><td class="k">out-plane y</td><td class="n" id="tY">0.000</td><td class="k">to goal</td><td class="n" id="tG">0.000</td></tr>
+  <tr><td class="k">state</td><td class="n" id="tS">AIMING</td><td class="k">history</td><td class="n" id="tH">0</td></tr>
+</tbody></table>
+
+<div id="msg" class="hud"></div>
+
+<div id="bar" class="hud panel">
+  <div class="lab"><span>time-energy</span><span id="barNum">100.0</span></div>
+  <div class="track"><div class="fill" id="barFill"></div></div>
+  <div class="lab"><span>hold SPACE to reverse time</span><span id="barRate">drain 1.00 /s</span></div>
+</div>
+
+<div id="btns" class="hud">
+  <button id="bPrev" title="previous level">&#9664;</button>
+  <button id="bNext" title="next level">&#9654;</button>
+  <button id="bRetry" title="retry (R)">RETRY</button>
+</div>
+
+<div id="result" class="hud panel">
+  <h2 id="rTitle">SECTOR CLEARED</h2>
+  <div class="stars" id="rStars">&#9733;&#9733;&#9733;</div>
+  <table><tbody>
+    <tr><td class="k">flight time</td><td class="n" id="rTime">0.00 s</td></tr>
+    <tr><td class="k">launches</td><td class="n" id="rShots">0</td></tr>
+    <tr><td class="k">time reversed</td><td class="n" id="rRewind">0.00 s</td></tr>
+    <tr><td class="k">energy left</td><td class="n" id="rEnergy">0.0</td></tr>
+    <tr><td class="k">portal jumps</td><td class="n" id="rPortals">0</td></tr>
+  </tbody></table>
+  <div class="row"><button id="bAgain">FLY AGAIN</button> <button id="bGo">NEXT SECTOR</button></div>
+</div>
+
+<div id="over" class="hud">
+  <div class="card panel">
+    <h1>ORBIT DRIFT</h1>
+    <div class="sub">N-BODY GRAVITY &middot; RK4 ORBITS &middot; TIME REVERSAL &middot; WORMHOLES</div>
+    <div>Fling a probe through a warped gravity field and dock it with the ring station.
+      Orbiting stars bend you, wormholes redirect you, and if you mess up &mdash;
+      <span class="mag">hold SPACE and time itself runs back</span>.</div>
+    <ul>
+      <li><b>Left-drag &rarr; release</b>: aim and launch (a 150-frame RK4 forecast is drawn live)</li>
+      <li><b>Right-drag</b>: orbit the camera &middot; <b>wheel</b>: zoom &middot; <b>Q/E</b>: raise/lower the launch plane</li>
+      <li><b>SPACE</b> (hold): reverse time along the exact recorded path &middot; <b>Shift+SPACE</b>: 3&times;</li>
+      <li><b>R</b> retry &middot; <b>1/2/3</b> sector &middot; <b>F</b> free camera &middot; <b>C</b> reset camera &middot; <b>H</b> HUD</li>
+    </ul>
+    <div class="go"><button id="bStart">BEGIN</button></div>
+  </div>
+</div>
+
+<div id="err" class="hud"></div>
+
+<script>
+'use strict';
+/* ==========================================================================
+   ORBIT DRIFT - single-file WebGPU game.
+   Sections: 0 config | 1 math | 2 physics (extractable, no DOM/GPU) |
+             3 levels | 4 WebGPU | 5 frame loop | 6 input | 7 HUD | 8 __game
+   ========================================================================== */
+
+/* ---------- 0. config / URL parameters ---------- */
+const Q = new URLSearchParams(location.search);
+const num = (name, dflt) => {
+  const s = Q.get(name);
+  if (s === null) return dflt;
+  const v = Number(s);
+  return Number.isFinite(v) ? v : dflt;
+};
+const CFG = {
+  level: Math.max(1, Math.min(3, num('level', 1))),
+  integ: (Q.get('integ') === 'verlet' || Q.get('integ') === 'euler') ? Q.get('integ') : 'rk4',
+  dt: 1 / Math.max(60, Math.min(960, num('dt', 240))),   // fixed physics step
+  frames: Math.max(30, Math.min(600, num('frames', 150))), // forecast length in display frames
+  fov: num('fov', 50) * Math.PI / 180,
+  dist: num('dist', 26), grid: Math.max(16, Math.min(192, num('grid', 96))),
+  bloom: Math.max(0.125, Math.min(1, num('bloom', 0.5))),
+  seed: num('seed', 1), dpr: num('dpr', 1),
+  hud: Q.get('hud') !== '0', noinfo: Q.get('noinfo') === '1', perf: Q.get('perf') === '1',
+  frame: Q.get('frame') || '', maxSpeed: num('vmax', 4.6), gain: num('gain', 0.021),
+  energy: num('energy', 100), rewindGain: num('rewindGain', 1.6)
+};
+const camParam = (Q.get('cam') || '').split(',').map(Number);
+
+/* ---------- 1. math: hand-written 4x4, no library, zero per-frame alloc ---------- */
+const M4 = () => new Float32Array(16);
+function mIdent(m) {
+  m[0] = 1; m[1] = 0; m[2] = 0; m[3] = 0; m[4] = 0; m[5] = 1; m[6] = 0; m[7] = 0;
+  m[8] = 0; m[9] = 0; m[10] = 1; m[11] = 0; m[12] = 0; m[13] = 0; m[14] = 0; m[15] = 1; return m;
+}
+// Column-major, matches WGSL mat4x4<f32> memory layout.
+function mMul(o, a, b) {                    // o = a * b
+  for (let c = 0; c < 4; c++) {
+    const b0 = b[c * 4], b1 = b[c * 4 + 1], b2 = b[c * 4 + 2], b3 = b[c * 4 + 3];
+    o[c * 4 + 0] = a[0] * b0 + a[4] * b1 + a[8] * b2 + a[12] * b3;
+    o[c * 4 + 1] = a[1] * b0 + a[5] * b1 + a[9] * b2 + a[13] * b3;
+    o[c * 4 + 2] = a[2] * b0 + a[6] * b1 + a[10] * b2 + a[14] * b3;
+    o[c * 4 + 3] = a[3] * b0 + a[7] * b1 + a[11] * b2 + a[15] * b3;
+  }
+  return o;
+}
+function mPersp(o, fovY, aspect, near, far) {
+  const f = 1 / Math.tan(fovY * 0.5), nf = 1 / (near - far);
+  mIdent(o);
+  o[0] = f / aspect; o[5] = f; o[10] = (far + near) * nf; o[11] = -1; o[14] = 2 * far * near * nf; o[15] = 0;
+  return o;
+}
+// Right-handed view matrix built from an eye position and an up vector.
+function mLookAt(o, ex, ey, ez, cx, cy, cz, upx, upy, upz) {
+  let zx = ex - cx, zy = ey - cy, zz = ez - cz;
+  let l = Math.hypot(zx, zy, zz) || 1; zx /= l; zy /= l; zz /= l;
+  let xx = upy * zz - upz * zy, xy = upz * zx - upx * zz, xz = upx * zy - upy * zx;
+  l = Math.hypot(xx, xy, xz);
+  if (l < 1e-6) { xx = 1; xy = 0; xz = 0; l = 1; }
+  xx /= l; xy /= l; xz /= l;
+  const yx = zy * xz - zz * xy, yy = zz * xx - zx * xz, yz = zx * xy - zy * xx;
+  o[0] = xx; o[1] = yx; o[2] = zx; o[3] = 0;
+  o[4] = xy; o[5] = yy; o[6] = zy; o[7] = 0;
+  o[8] = xz; o[9] = yz; o[10] = zz; o[11] = 0;
+  o[12] = -(xx * ex + xy * ey + xz * ez);
+  o[13] = -(yx * ex + yy * ey + yz * ez);
+  o[14] = -(zx * ex + zy * ey + zz * ez);
+  o[15] = 1;
+  return o;
+}
+const clamp = (v, a, b) => v < a ? a : (v > b ? b : v);
+const lerp = (a, b, t) => a + (b - a) * t;
+
+/*__PHYSICS_BEGIN*/
+/* ==========================================================================
+   2. PHYSICS - self-contained, no DOM and no WebGPU references, so the test
+   harness can extract this block and run it in plain Node (plan 4/A).
+   State vector s = [x, y, z, vx, vy, vz] on a Float64Array.
+   world = { bodies:[{x,y,z,m,r,kind,path}], repellers:[{x,y,z,sigma,R}],
+             portals:[gate], goal:{x,y,z,r,vCap} }
+   ========================================================================== */
+const PHYS = (function () {
+  'use strict';
+  const G = 1.0, SOFT2 = 0.02 * 0.02;
+  const EV_NONE = 0, EV_CRASH = 1, EV_GOAL = 2, EV_PORTAL = 3, EV_TIMEUP = 4;
+
+  function makeWorld() {
+    return { bodies: [], repellers: [], portals: [], goal: null, _bp: new Float64Array(3) };
+  }
+
+  // Kinematic sources are analytic functions of t, so a rewound simTime always
+  // reproduces the exact same field (no accumulated drift in the level machinery).
+  function bodyPos(b, t, out) {
+    const p = b.path;
+    if (!p) { out[0] = b.x; out[1] = b.y; out[2] = b.z; return out; }
+    out[0] = b.x + p.ax * Math.cos(p.wx * t + p.px0);
+    out[1] = b.y + p.ay * Math.sin(p.wy * t + p.py0);
+    out[2] = b.z + p.az * Math.cos(p.wz * t + p.pz0);
+    return out;
+  }
+
+  function accel(w, t, x, y, z, out) {
+    let ax = 0, ay = 0, az = 0;
+    const bp = w._bp, bodies = w.bodies;
+    for (let i = 0; i < bodies.length; i++) {
+      const b = bodies[i]; bodyPos(b, t, bp);
+      const dx = bp[0] - x, dy = bp[1] - y, dz = bp[2] - z;
+      const r = Math.sqrt(dx * dx + dy * dy + dz * dz + SOFT2);
+      const k = b.m * G / (r * r * r);
+      ax += k * dx; ay += k * dy; az += k * dz;
+    }
+    const rep = w.repellers;
+    for (let i = 0; i < rep.length; i++) {
+      const q = rep[i];
+      const dx = x - q.x, dy = y - q.y, dz = z - q.z;
+      const r = Math.sqrt(dx * dx + dy * dy + dz * dz + SOFT2);
+      if (r < q.R) {                       // smoothstep window keeps the force C1 at r = R
+        const u = 1 - r / q.R, s2 = u * u * (3 - 2 * u);
+        const k = q.sigma * s2 / (r * r * r);
+        ax += k * dx; ay += k * dy; az += k * dz;
+      }
+    }
+    out[0] = ax; out[1] = ay; out[2] = az;
+    return out;
+  }
+
+  // Point-potential with the same window as the force; used for the HUD energy
+  // readout. The energy-conservation test (A1) runs on body-only worlds.
+  function energy(w, t, s) {
+    let e = 0.5 * (s[3] * s[3] + s[4] * s[4] + s[5] * s[5]);
+    const bp = w._bp;
+    for (let i = 0; i < w.bodies.length; i++) {
+      const b = w.bodies[i]; bodyPos(b, t, bp);
+      const dx = bp[0] - s[0], dy = bp[1] - s[1], dz = bp[2] - s[2];
+      e -= b.m * G / Math.sqrt(dx * dx + dy * dy + dz * dz + SOFT2);
+    }
+    for (let i = 0; i < w.repellers.length; i++) {
+      const q = w.repellers[i];
+      const dx = s[0] - q.x, dy = s[1] - q.y, dz = s[2] - q.z;
+      const r = Math.sqrt(dx * dx + dy * dy + dz * dz + SOFT2);
+      if (r < q.R) { const u = 1 - r / q.R; e -= q.sigma * u * u * (3 - 2 * u) / r; }
+    }
+    return e;
+  }
+  function angmom(s, out) {
+    out[0] = s[1] * s[5] - s[2] * s[4];
+    out[1] = s[2] * s[3] - s[0] * s[5];
+    out[2] = s[0] * s[4] - s[1] * s[3];
+    return out;
+  }
+
+  const _a = new Float64Array(3), _b = new Float64Array(3);
+  const _k1 = new Float64Array(6), _k2 = new Float64Array(6),
+        _k3 = new Float64Array(6), _k4 = new Float64Array(6);
+
+  function stepEuler(w, s, t, h) {
+    accel(w, t, s[0], s[1], s[2], _a);
+    s[0] += h * s[3]; s[1] += h * s[4]; s[2] += h * s[5];
+    s[3] += h * _a[0]; s[4] += h * _a[1]; s[5] += h * _a[2];
+  }
+  function stepVerlet(w, s, t, h) {
+    accel(w, t, s[0], s[1], s[2], _a);
+    const x = s[0] + h * s[3] + 0.5 * h * h * _a[0];
+    const y = s[1] + h * s[4] + 0.5 * h * h * _a[1];
+    const z = s[2] + h * s[5] + 0.5 * h * h * _a[2];
+    accel(w, t + h, x, y, z, _b);
+    s[0] = x; s[1] = y; s[2] = z;
+    s[3] += 0.5 * h * (_a[0] + _b[0]); s[4] += 0.5 * h * (_a[1] + _b[1]); s[5] += 0.5 * h * (_a[2] + _b[2]);
+  }
+  function stepRK4(w, s, t, h) {
+    const h2 = 0.5 * h;
+    accel(w, t, s[0], s[1], s[2], _a);
+    _k1[0] = s[3]; _k1[1] = s[4]; _k1[2] = s[5]; _k1[3] = _a[0]; _k1[4] = _a[1]; _k1[5] = _a[2];
+    accel(w, t + h2, s[0] + h2 * _k1[0], s[1] + h2 * _k1[1], s[2] + h2 * _k1[2], _a);
+    _k2[0] = s[3] + h2 * _k1[3]; _k2[1] = s[4] + h2 * _k1[4]; _k2[2] = s[5] + h2 * _k1[5];
+    _k2[3] = _a[0]; _k2[4] = _a[1]; _k2[5] = _a[2];
+    accel(w, t + h2, s[0] + h2 * _k2[0], s[1] + h2 * _k2[1], s[2] + h2 * _k2[2], _a);
+    _k3[0] = s[3] + h2 * _k2[3]; _k3[1] = s[4] + h2 * _k2[4]; _k3[2] = s[5] + h2 * _k2[5];
+    _k3[3] = _a[0]; _k3[4] = _a[1]; _k3[5] = _a[2];
+    accel(w, t + h, s[0] + h * _k3[0], s[1] + h * _k3[1], s[2] + h * _k3[2], _a);
+    _k4[0] = s[3] + h * _k3[3]; _k4[1] = s[4] + h * _k3[4]; _k4[2] = s[5] + h * _k3[5];
+    _k4[3] = _a[0]; _k4[4] = _a[1]; _k4[5] = _a[2];
+    const s6 = h / 6;
+    for (let c = 0; c < 6; c++) s[c] += s6 * (_k1[c] + 2 * _k2[c] + 2 * _k3[c] + _k4[c]);
+  }
+  const STEPS = { rk4: stepRK4, verlet: stepVerlet, euler: stepEuler };
+
+  /* ---- continuous collision detection: segment vs sphere / oriented disc ---- */
+  function hitSphere(px, py, pz, dx, dy, dz, cx, cy, cz, r) {
+    const ox = px - cx, oy = py - cy, oz = pz - cz;
+    const a = dx * dx + dy * dy + dz * dz;
+    if (a <= 0) return -1;
+    if (ox * ox + oy * oy + oz * oz <= r * r) return 0;
+    const b = 2 * (ox * dx + oy * dy + oz * dz);
+    const c = ox * ox + oy * oy + oz * oz - r * r;
+    const disc = b * b - 4 * a * c;
+    if (disc < 0) return -1;
+    const t = (-b - Math.sqrt(disc)) / (2 * a);
+    return (t >= 0 && t < 1) ? t : -1;
+  }
+  // earliest crossing of the front side of an oriented disc; hit[0]=t, hit[1..3]=offset
+  function crossDisc(px, py, pz, dx, dy, dz, gate, hit) {
+    const den = dx * gate.nx + dy * gate.ny + dz * gate.nz;
+    if (!(den < 0)) return -1;                       // front-side entry only
+    const t = ((gate.x - px) * gate.nx + (gate.y - py) * gate.ny + (gate.z - pz) * gate.nz) / den;
+    if (!(t >= 0 && t < 1)) return -1;
+    const hx = px + dx * t - gate.x, hy = py + dy * t - gate.y, hz = pz + dz * t - gate.z;
+    if (hx * hx + hy * hy + hz * hz > gate.w * gate.w) return -1;
+    if (hit) { hit[0] = t; hit[1] = hx; hit[2] = hy; hit[3] = hz; }
+    return t;
+  }
+
+  /* ---- portal frames: M = R_B . diag(-1,+1,-1) . R_A^T (a proper rotation) ---- */
+  function makeFrame(nx, ny, nz, upx, upy, upz) {
+    let l = Math.hypot(nx, ny, nz) || 1; nx /= l; ny /= l; nz /= l;
+    const d0 = upx * nx + upy * ny + upz * nz;
+    let tx = upx - nx * d0, ty = upy - ny * d0, tz = upz - nz * d0;
+    let l2 = Math.hypot(tx, ty, tz);
+    if (l2 < 1e-6) { tx = 1 - nx * nx; ty = -ny * nx; tz = -nz * nx; l2 = Math.hypot(tx, ty, tz) || 1; }
+    tx /= l2; ty /= l2; tz /= l2;
+    const ux = ny * tz - nz * ty, uy = nz * tx - nx * tz, uz = nx * ty - ny * tx;
+    return { nx, ny, nz, tx, ty, tz, ux, uy, uz };
+  }
+  function portalTransfer(vin, A, B, out) {
+    const vt = -(vin[0] * A.tx + vin[1] * A.ty + vin[2] * A.tz);
+    const vu = (vin[0] * A.ux + vin[1] * A.uy + vin[2] * A.uz);
+    const vn = -(vin[0] * A.nx + vin[1] * A.ny + vin[2] * A.nz);
+    out[0] = vt * B.tx + vu * B.ux + vn * B.nx;
+    out[1] = vt * B.ty + vu * B.uy + vn * B.ny;
+    out[2] = vt * B.tz + vu * B.uz + vn * B.nz;
+    return out;
+  }
+  // Tangential offset uses the same rotation so the transform stays self-consistent.
+  function portalPlace(offset, A, B, k, out, gap) {
+    const vt = -(offset[0] * A.tx + offset[1] * A.ty + offset[2] * A.tz) * k;
+    const vu = (offset[0] * A.ux + offset[1] * A.uy + offset[2] * A.uz) * k;
+    const vn = -(offset[0] * A.nx + offset[1] * A.ny + offset[2] * A.nz) * k;
+    out[0] = B.x + vt * B.tx + vu * B.ux + vn * B.nx + B.nx * gap;
+    out[1] = B.y + vt * B.ty + vu * B.uy + vn * B.ny + B.ny * gap;
+    out[2] = B.z + vt * B.tz + vu * B.uz + vn * B.nz + B.nz * gap;
+    return out;
+  }
+
+  /* ---- one step including events; shared by the live sim and the forecast, so
+          the drawn prediction IS the trajectory that will actually happen ---- */
+  const _hit = new Float64Array(4), _tv = new Float64Array(3), _tp = new Float64Array(3);
+  // ev[0] = portal jumps, ev[1] = simTime of the last jump, ev[2] = fraction of THIS step
+  // at which the returned event happened (1 = the whole step was flown).
+  function stepWithEvents(w, s, t, h, integ, ev) {
+    const step = STEPS[integ] || stepRK4;
+    if (ev) ev[2] = 1;
+    const px0 = s[0], py0 = s[1], pz0 = s[2];
+    step(w, s, t, h);
+    let px = px0, py = py0, pz = pz0;
+    let dx = s[0] - px, dy = s[1] - py, dz = s[2] - pz;
+    let best = 1, bestKind = EV_NONE, bestIdx = -1;
+    for (let pass = 0; pass < 3; pass++) {
+      best = 1; bestKind = EV_NONE; bestIdx = -1;
+      const bodies = w.bodies;
+      for (let i = 0; i < bodies.length; i++) {
+        const b = bodies[i]; bodyPos(b, t, w._bp);
+        const tt = hitSphere(px, py, pz, dx, dy, dz, w._bp[0], w._bp[1], w._bp[2], b.r);
+        if (tt >= 0 && tt < best) { best = tt; bestKind = EV_CRASH; bestIdx = i; }
+      }
+      const ps = w.portals;
+      for (let i = 0; i < ps.length; i++) {
+        const tt = crossDisc(px, py, pz, dx, dy, dz, ps[i], _hit);
+        if (tt >= 0 && tt < best) { best = tt; bestKind = EV_PORTAL; bestIdx = i; }
+      }
+      const g = w.goal;
+      if (g) {
+        const tt = hitSphere(px, py, pz, dx, dy, dz, g.x, g.y, g.z, g.r);
+        if (tt >= 0 && tt < best) {
+          const sp = Math.hypot(s[3], s[4], s[5]);
+          if (sp <= g.vCap) { best = tt; bestKind = EV_GOAL; }
+        }
+      }
+      if (bestKind === EV_NONE) break;
+      if (bestKind === EV_CRASH || bestKind === EV_GOAL) {
+        s[0] = px + dx * best; s[1] = py + dy * best; s[2] = pz + dz * best;
+        if (ev) ev[2] = best;
+        return bestKind;
+      }
+      // portal: stop on the gate, teleport, then keep marching the rest of the step
+      const p = w.portals[bestIdx], q = w.portals[1 - bestIdx];
+      _hit[0] = 1; _hit[1] = px + dx * best - p.x; _hit[2] = py + dy * best - p.y; _hit[3] = pz + dz * best - p.z;
+      _tv[0] = s[3]; _tv[1] = s[4]; _tv[2] = s[5];
+      portalTransfer(_tv, p, q, _tv);
+      portalPlace(_hit, p, q, q.w / p.w, _tp, 0.02);
+      px = _tp[0]; py = _tp[1]; pz = _tp[2];
+      dx *= (1 - best); dy *= (1 - best); dz *= (1 - best);
+      s[0] = px; s[1] = py; s[2] = pz;
+      s[3] = _tv[0]; s[4] = _tv[1]; s[5] = _tv[2];
+      ev[0]++; ev[1] = t;
+      if (pass === 2) { if (ev) ev[2] = best; return EV_PORTAL; }
+    }
+    return EV_NONE;
+  }
+
+  // Forecast: frames display frames of sub substeps each, sampling once per frame.
+  // ev is float64: slots 0/1 count jumps (integers) while slot 2 carries a fraction.
+  const _ps = new Float64Array(6), _pev = new Float64Array(3);
+  function forecast(w, s, t, h, frames, sub, integ, out) {
+    _ps.set(s);
+    let tt = t;
+    for (let f = 0; f < frames; f++) {
+      for (let j = 0; j < sub; j++) {
+        const ev = stepWithEvents(w, _ps, tt, h, integ, _pev);
+        tt += h;
+        if (ev !== EV_NONE) {
+          for (; f < frames; f++) { out[f * 3] = _ps[0]; out[f * 3 + 1] = _ps[1]; out[f * 3 + 2] = _ps[2]; }
+          return ev;
+        }
+      }
+      out[f * 3] = _ps[0]; out[f * 3 + 1] = _ps[1]; out[f * 3 + 2] = _ps[2];
+    }
+    return EV_NONE;
+  }
+
+  /* ---- ring buffer of full state snapshots (power-of-two capacity) ---- */
+  function makeRing(cap) {
+    return {
+      cap, mask: cap - 1, head: 0, count: 0, overwrites: 0,
+      f64: new Float64Array(cap * 8),   // x y z vx vy vz simTime energy
+      f32: new Float32Array(cap * 8),   // fuel trailIdx trailBreak jumps bhX bhY bhZ spare
+      push(s, t, e, a0, a1, a2, a3, a4, a5) {
+        const o = this.head * 8, F = this.f64, f = this.f32;
+        F[o] = s[0]; F[o + 1] = s[1]; F[o + 2] = s[2];
+        F[o + 3] = s[3]; F[o + 4] = s[4]; F[o + 5] = s[5]; F[o + 6] = t; F[o + 7] = e;
+        f[o] = a0; f[o + 1] = a1; f[o + 2] = a2; f[o + 3] = a3;
+        f[o + 4] = a4; f[o + 5] = a5; f[o + 6] = 0; f[o + 7] = 0;
+        this.head = (this.head + 1) & this.mask;
+        if (this.count < this.cap) this.count++; else this.overwrites++;
+      },
+      pop(s) {
+        if (!this.count) return -1;
+        this.head = (this.head + this.mask) & this.mask;      // step back one slot
+        this.count--;
+        const o = this.head * 8, F = this.f64;
+        for (let c = 0; c < 6; c++) s[c] = F[o + c];
+        return o;
+      },
+      slot() { return (this.head + this.mask) & this.mask; },
+      clear() { this.head = 0; this.count = 0; this.overwrites = 0; }
+    };
+  }
+
+  return {
+    G, SOFT2, EV_NONE, EV_CRASH, EV_GOAL, EV_PORTAL, EV_TIMEUP,
+    makeWorld, bodyPos, accel, energy, angmom,
+    stepRK4, stepVerlet, stepEuler, STEPS,
+    hitSphere, crossDisc, makeFrame, portalTransfer, portalPlace,
+    stepWithEvents, forecast, makeRing
+  };
+})();
+/*__PHYSICS_END*/
+
+/* ---------- 4. instance budgets (allocated once; nothing grows at runtime) ---------- */
+const MAX_SPRITE = 320, MAX_SEG = 2400;
+const SPRITE_STRIDE = 12, SEG_STRIDE = 12;      // floats per instance (vec4 x 3)
+
+/* ---------- 3. levels (data-driven; WP1 makes L1 playable, L2/L3 data ready) ---------- */
+const LEVELS = [
+  {
+    name: 'SINGLE STAR SLINGSHOT',
+    hint: 'drag to aim \u2014 the arc must bend around the star',
+    time: 60, vCap: 2.2,
+    start: [-7.5, 0.0, 0.0],
+    bodies: [
+      { x: 0, y: 0, z: 0, m: 1.0, r: 0.9, kind: 0 },
+      { x: 2.6, y: 0.55, z: 3.4, m: 0.0, r: 0.42, kind: 3 },
+      { x: 3.7, y: -0.5, z: 1.6, m: 0.0, r: 0.36, kind: 3 },
+      { x: 4.3, y: 0.9, z: -0.6, m: 0.0, r: 0.40, kind: 3 },
+      { x: 4.1, y: -0.9, z: -2.9, m: 0.0, r: 0.34, kind: 3 },
+      { x: 1.4, y: 1.25, z: -4.2, m: 0.0, r: 0.38, kind: 3 }
+    ],
+    repellers: [], portals: [],
+    goal: { x: 6.6, y: 0.0, z: 3.9, r: 1.0 }
+  },
+  {
+    name: 'BINARY FIGURE-EIGHT',
+    hint: 'thread the two stars, then take the wormhole over the wall',
+    time: 80, vCap: 1.5,
+    start: [-8.2, 0.0, 2.4],
+    bodies: [
+      { x: -1.6, y: 0.0, z: 0.0, m: 0.60, r: 0.62, kind: 0 },
+      { x: 1.8, y: 0.0, z: 0.0, m: 0.45, r: 0.54, kind: 0 },
+      { x: 4.6, y: 0.0, z: 3.2, m: 0.0, r: 0.34, kind: 3 },
+      { x: 4.9, y: 0.0, z: -2.6, m: 0.0, r: 0.34, kind: 3 },
+      { x: 2.2, y: 0.0, z: 4.9, m: 0.0, r: 0.30, kind: 3 }
+    ],
+    repellers: [],
+    portals: [
+      { x: 3.2, y: 0.0, z: 0.2, yaw: 0.0, pitch: 0.0, w: 0.85 },
+      { x: 5.4, y: 1.9, z: -1.4, yaw: 0.5, pitch: 0.61, w: 0.75 }
+    ],
+    goal: { x: 6.4, y: 0.9, z: 2.6, r: 1.0 }
+  },
+  {
+    name: 'WANDERING BLACK HOLE',
+    hint: 'time the black hole \u2014 the repulsors slow you down for capture',
+    time: 100, vCap: 0.9,
+    start: [-7.8, 1.2, -3.0],
+    bodies: [
+      { x: -1.0, y: 0.0, z: 0.6, m: 0.62, r: 0.58, kind: 0 },
+      { x: 1.4, y: 0.0, z: 0.0, m: 1.15, r: 0.34, kind: 2,
+        path: { ax: 2.6, ay: 1.1, az: 2.2, wx: 0.42, wy: 0.63, wz: 0.31, px0: 0.0, py0: 1.2, pz0: 0.7 } }
+    ],
+    repellers: [
+      { x: 3.6, y: 0.0, z: 2.8, sigma: 0.55, R: 2.4 },
+      { x: 2.2, y: -1.6, z: -3.4, sigma: 0.45, R: 2.0 }
+    ],
+    portals: [],
+    goal: { x: 6.0, y: 0.0, z: 1.2, r: 1.1 }
+  }
+];
+
+/* ---------- 5. shaders ---------- */
+const SH = {};
+SH.common = `
+struct Cam {
+  vp : mat4x4<f32>,
+  view : mat4x4<f32>,
+  eye : vec4<f32>,      // xyz = eye, w = time
+  right : vec4<f32>,    // xyz = camera right, w = aspect
+  up : vec4<f32>,       // xyz = camera up, w = tan(fov/2)
+  fwd : vec4<f32>,      // xyz = camera forward, w = world units per pixel per unit depth
+};
+@group(0) @binding(0) var<uniform> cam : Cam;
+
+fn viewZ(m : mat4x4<f32>, p : vec3<f32>) -> f32 {
+  return dot(vec4<f32>(m[0][2], m[1][2], m[2][2], m[3][2]), vec4<f32>(p, 1.0));
+}
+
+struct VSOut { @builtin(position) pos : vec4<f32>, @location(0) uv : vec2<f32> };
+
+@vertex fn vsFull(@builtin(vertex_index) vi : u32) -> VSOut {
+  var p = array<vec2<f32>, 3>(vec2<f32>(-1.0, -1.0), vec2<f32>(3.0, -1.0), vec2<f32>(-1.0, 3.0));
+  var o : VSOut;
+  o.pos = vec4<f32>(p[vi], 0.0, 1.0);
+  o.uv = p[vi] * 0.5 + 0.5;
+  return o;
+}
+
+fn hash21(p : vec2<f32>) -> f32 {
+  var q = fract(p * vec2<f32>(123.34, 456.21));
+  q += dot(q, q + 45.32);
+  return fract(q.x * q.y);
+}
+fn vnoise(p : vec2<f32>) -> f32 {
+  let i = floor(p); let f = fract(p);
+  let u = f * f * (3.0 - 2.0 * f);
+  let a = hash21(i);
+  let b = hash21(i + vec2<f32>(1.0, 0.0));
+  let c = hash21(i + vec2<f32>(0.0, 1.0));
+  let d = hash21(i + vec2<f32>(1.0, 1.0));
+  return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+}
+fn fbm(p : vec2<f32>) -> f32 {
+  var v = 0.0; var a = 0.5; var q = p;
+  for (var i = 0; i < 5; i = i + 1) {
+    v += a * vnoise(q);
+    q = q * 2.03 + vec2<f32>(11.3, 7.7);
+    a *= 0.5;
+  }
+  return v;
+}
+struct Field { well : array<vec4<f32>, 4>, pars : vec4<f32>, pars2 : vec4<f32> };
+`;
+
+SH.bg = SH.common + `
+@group(0) @binding(1) var<uniform> field : Field;
+
+fn starLayer(dir : vec3<f32>, scale : f32, thresh : f32, sharp : f32) -> vec3<f32> {
+  let sph = vec2<f32>(atan2(dir.z, dir.x) * 0.15915494 + 0.5,
+                      asin(clamp(dir.y, -1.0, 1.0)) * 0.31830989 + 0.5);
+  let g = sph * scale;
+  let cell = floor(g);
+  var acc = vec3<f32>(0.0);
+  for (var j = -1; j <= 1; j = j + 1) {
+    for (var i = -1; i <= 1; i = i + 1) {
+      let cc = cell + vec2<f32>(f32(i), f32(j));
+      let h = hash21(cc + vec2<f32>(scale, -scale));
+      if (h > thresh) {
+        let off = vec2<f32>(hash21(cc * 1.7 + 3.1), hash21(cc * 2.3 + 7.9));
+        let d = length(g - cc - 0.35 - 0.45 * off);
+        var b = max(0.0, 1.0 - d * sharp);
+        b = b * b * b;
+        let tint = mix(vec3<f32>(0.55, 0.85, 1.0), vec3<f32>(1.0, 0.60, 0.95), hash21(cc * 3.7));
+        acc += tint * b * (0.35 + 1.5 * h);
+      }
+    }
+  }
+  return acc;
+}
+
+@fragment fn fsBg(in : VSOut) -> @location(0) vec4<f32> {
+  let uv = in.uv * 2.0 - 1.0;
+  let dir = normalize(cam.fwd.xyz + cam.right.xyz * (uv.x * cam.right.w) + cam.up.xyz * uv.y);
+  let ang = atan2(dir.z, dir.x);
+  let neb = fbm(vec2<f32>(ang * 1.9, dir.y * 3.1) + 0.35);
+  let neb2 = fbm(vec2<f32>(ang * 4.3 - 2.2, dir.y * 6.7));
+  var col = vec3<f32>(0.010, 0.020, 0.048);
+  col += mix(vec3<f32>(0.02, 0.10, 0.22), vec3<f32>(0.17, 0.02, 0.17), neb) * pow(neb, 1.6) * 0.9;
+  col += vec3<f32>(0.03, 0.11, 0.13) * pow(neb2, 2.4) * 0.7;
+  col += starLayer(dir, 26.0, 0.972, 24.0) * 0.95;
+  col += starLayer(dir, 52.0, 0.980, 30.0) * 0.55;
+  col += starLayer(dir, 104.0, 0.986, 38.0) * 0.30;
+  var pot = 0.0;
+  for (var i = 0; i < 4; i = i + 1) {
+    let s = field.well[i];
+    if (s.w <= 0.0) { continue; }
+    let dd = dir - normalize(s.xyz - cam.eye.xyz);
+    pot += s.w * 0.02 / (0.05 + dot(dd, dd) * 4.0);
+  }
+  col += vec3<f32>(0.09, 0.42, 0.60) * pot;
+  return vec4<f32>(col, 1.0);
+}
+`;
+
+SH.grid = SH.common + `
+@group(0) @binding(1) var<uniform> field : Field;
+
+struct GVSOut { @builtin(position) pos : vec4<f32>, @location(0) wpos : vec3<f32>, @location(1) pot : f32 };
+
+fn wellHeight(x : f32, z : f32) -> vec2<f32> {
+  var h = 0.0; var pot = 0.0;
+  for (var i = 0; i < 4; i = i + 1) {
+    let s = field.well[i];
+    if (s.w <= 0.0) { continue; }
+    let dx = x - s.x; let dz = z - s.z;
+    let d2 = dx * dx + dz * dz;
+    let d = sqrt(d2 + 0.05);
+    h += s.w / (0.55 + d2 * 0.30);
+    pot += s.w / (0.35 + d);
+  }
+  return vec2<f32>(h, pot);
+}
+
+@vertex fn vsGrid(@location(0) xz : vec2<f32>) -> GVSOut {
+  var o : GVSOut;
+  let hp = wellHeight(xz.x, xz.y);
+  let y = -hp.x * field.pars.y;
+  o.pos = cam.vp * vec4<f32>(xz.x, y, xz.y, 1.0);
+  o.wpos = vec3<f32>(xz.x, y, xz.y);
+  o.pot = hp.y;
+  return o;
+}
+
+@fragment fn fsGrid(in : GVSOut) -> @location(0) vec4<f32> {
+  let gs = field.pars.z;
+  let f = abs(fract(in.wpos.xz / gs) - 0.5) * gs;
+  let dmin = min(f.x, f.y);
+  let aa = max(fwidth(dmin) * 1.15, 0.0016);
+  let line = 1.0 - smoothstep(0.0, aa + 0.014, dmin);
+  let eq = in.pot * field.pars2.x;
+  let eaw = max(fwidth(eq) * 1.35, 0.0025);
+  let eqline = 1.0 - smoothstep(0.0, eaw, abs(fract(eq) - 0.5));
+  let dist = length(in.wpos - cam.eye.xyz);
+  let fade = 1.0 - smoothstep(field.pars2.y, field.pars2.z, dist);
+  let glow = clamp(-in.wpos.y * 0.12 + 0.35, 0.0, 1.6);
+  var col = vec3<f32>(0.05, 0.55, 0.78) * line * (0.30 + 0.95 * glow);
+  col += vec3<f32>(1.00, 0.16, 0.72) * eqline * (0.30 + 0.85 * glow);
+  col += vec3<f32>(0.015, 0.05, 0.10) * (1.0 - line) * 0.40;
+  let alpha = clamp((line * 0.95 + eqline * 0.80) * fade, 0.0, 1.0);
+  return vec4<f32>(col * fade, alpha);
+}
+`;
+
+SH.sprite = SH.common + `
+struct Inst { a : vec4<f32>, b : vec4<f32>, c : vec4<f32> };
+@group(0) @binding(2) var<storage, read> spr : array<Inst>;
+
+struct SVSOut { @builtin(position) pos : vec4<f32>, @location(0) uv : vec2<f32>,
+  @location(1) color : vec4<f32>, @location(2) mt : vec4<f32> };
+
+@vertex fn vsSpr(@builtin(vertex_index) vi : u32, @builtin(instance_index) ii : u32) -> SVSOut {
+  var q = array<vec2<f32>, 4>(vec2<f32>(-1.0, -1.0), vec2<f32>(1.0, -1.0),
+                              vec2<f32>(-1.0, 1.0), vec2<f32>(1.0, 1.0));
+  let inst = spr[ii];
+  let c = q[vi];
+  let wp = inst.a.xyz + cam.right.xyz * (c.x * inst.a.w) + cam.up.xyz * (c.y * inst.a.w);
+  var o : SVSOut;
+  o.pos = cam.vp * vec4<f32>(wp, 1.0);
+  o.uv = c;
+  o.color = inst.b;
+  o.mt = inst.c;
+  return o;
+}
+
+fn sphereShade(uv : vec2<f32>, r0 : f32) -> vec4<f32> {
+  let r2 = dot(uv, uv);
+  if (r2 > r0 * r0) { return vec4<f32>(0.0); }
+  let nz = sqrt(max(0.0, 1.0 - r2 / (r0 * r0)));
+  let nrm = normalize(vec3<f32>(uv.x / r0, uv.y / r0, nz + 0.30));
+  let lam = clamp(dot(nrm, vec3<f32>(0.30, 0.45, 0.84)), 0.0, 1.0);
+  let rim = pow(1.0 - nz, 2.2);
+  return vec4<f32>(lam, rim, nz, 1.0);
+}
+
+@fragment fn fsSpr(in : SVSOut) -> @location(0) vec4<f32> {
+  let uv = in.uv;
+  let kind = i32(in.color.w + 0.5);
+  let col = in.color.xyz;
+  let alpha = in.mt.x;
+  let t = in.mt.y;
+  let r = length(uv);
+  var out = vec4<f32>(0.0);
+  if (kind == 0) {                                  // star: core plus corona
+    let sh = sphereShade(uv, 0.42);
+    let core = step(r, 0.40);
+    let corona = exp(-r * 3.1) * 0.80 + exp(-r * 9.0) * 0.75;
+    let c = col * (0.55 + 1.45 * sh.x) + vec3<f32>(1.0, 0.86, 0.55) * pow(sh.y, 1.4) * 0.9;
+    out = vec4<f32>(c * (core * 2.4 + corona), alpha * (core + corona));
+  } else if (kind == 1) {                           // soft halo
+    let g = exp(-r * 2.6) * (0.75 + 0.25 * sin(t * 2.1));
+    out = vec4<f32>(col * g * 1.5, alpha * g);
+  } else if (kind == 2) {                           // black hole: shadow plus photon ring
+    let ring = exp(-pow((r - 0.34) * 9.0, 2.0));
+    let disc = 1.0 - step(r, 0.30);
+    out = vec4<f32>(col * ring * 2.4, alpha * (ring * 0.9 + disc * 0.85));
+  } else if (kind == 3) {                           // asteroid
+    let sh = sphereShade(uv, 0.40);
+    let edge = smoothstep(0.40, 0.33, r);
+    out = vec4<f32>(col * (0.18 + 0.95 * sh.x) * edge
+                    + vec3<f32>(0.18, 0.66, 0.85) * pow(sh.y, 3.0) * 0.55, alpha * edge);
+  } else if (kind == 4) {                           // portal mouth: ring plus swirl
+    let a = atan2(uv.y, uv.x);
+    let swirl = fbm(vec2<f32>(r * 3.2 - t * 0.55, a * 1.7 + t * 0.9));
+    let ring = exp(-pow((r - 0.44) * 7.5, 2.0));
+    let inner = smoothstep(0.46, 0.05, r) * (0.30 + 0.95 * swirl);
+    out = vec4<f32>(col * (ring * 2.2 + inner * 1.15), alpha * (ring + inner));
+  } else if (kind == 5) {                           // goal ring station
+    let ring = exp(-pow((r - 0.40) * 11.0, 2.0)) + exp(-pow((r - 0.30) * 16.0, 2.0)) * 0.5;
+    let pulse = 0.75 + 0.35 * sin(t * 2.6);
+    out = vec4<f32>(col * ring * pulse * 1.9, alpha * ring);
+  } else if (kind == 6) {                           // probe
+    let core = exp(-r * 9.0);
+    let halo = exp(-r * 3.0) * 0.55;
+    out = vec4<f32>(mix(col, vec3<f32>(1.0), 0.55) * core * 3.0 + col * halo, alpha * (core + halo));
+  } else if (kind == 7) {                           // shock wave
+    let ring = exp(-pow((r - 0.55) * 6.0, 2.0));
+    out = vec4<f32>(col * ring * 2.0, alpha * ring);
+  } else {                                          // kind 8: depth-cue shadow dot
+    let g = exp(-r * r * 9.0);
+    out = vec4<f32>(col * g * 0.5, alpha * g * 0.5);
+  }
+  return out;
+}
+`;
+
+SH.seg = SH.common + `
+struct SInst { a : vec4<f32>, b : vec4<f32>, c : vec4<f32> };
+@group(0) @binding(2) var<storage, read> seg : array<SInst>;
+
+struct SVSOut { @builtin(position) pos : vec4<f32>, @location(0) p : vec4<f32>,
+  @location(1) color : vec4<f32> };
+
+@vertex fn vsSeg(@builtin(vertex_index) vi : u32, @builtin(instance_index) ii : u32) -> SVSOut {
+  var q = array<vec2<f32>, 4>(vec2<f32>(0.0, -1.0), vec2<f32>(1.0, -1.0),
+                              vec2<f32>(0.0, 1.0), vec2<f32>(1.0, 1.0));
+  let inst = seg[ii];
+  let tt = q[vi].x;
+  let side = q[vi].y;
+  let pa = mix(inst.a.xyz, inst.b.xyz, tt);
+  var nrm = cross(inst.b.xyz - inst.a.xyz, cam.fwd.xyz);
+  let nl = length(nrm);
+  if (nl < 1e-6) { nrm = cam.right.xyz; } else { nrm = nrm / nl; }
+  let dd = max(-viewZ(cam.view, pa), 0.05);
+  let hw = inst.a.w * dd * cam.fwd.w;
+  var o : SVSOut;
+  o.pos = cam.vp * vec4<f32>(pa + nrm * (side * hw), 1.0);
+  o.p = vec4<f32>(tt, inst.b.w, 0.0, 0.0);
+  o.color = inst.c;
+  return o;
+}
+
+@fragment fn fsSeg(in : SVSOut) -> @location(0) vec4<f32> {
+  var a = in.color.a;
+  if (in.p.y > 0.5) {                                  // dashed forecast, fading out
+    let across = abs(fract(in.p.x * 30.0) * 2.0 - 1.0);
+    a *= smoothstep(0.30, 0.62, across) * (1.0 - 0.75 * in.p.x);
+  }
+  return vec4<f32>(in.color.rgb * a * 1.7, a);
+}
+`;
+
+SH.post = `
+struct VSOut { @builtin(position) pos : vec4<f32>, @location(0) uv : vec2<f32> };
+@group(0) @binding(1) var tex : texture_2d<f32>;
+@group(0) @binding(2) var smpl : sampler;
+@group(0) @binding(3) var<uniform> pars : array<vec4<f32>, 2>;
+
+@vertex fn vsFull(@builtin(vertex_index) vi : u32) -> VSOut {
+  var p = array<vec2<f32>, 3>(vec2<f32>(-1.0, -1.0), vec2<f32>(3.0, -1.0), vec2<f32>(-1.0, 3.0));
+  var o : VSOut;
+  o.pos = vec4<f32>(p[vi], 0.0, 1.0);
+  o.uv = p[vi] * 0.5 + 0.5;
+  return o;
+}
+
+@fragment fn fsBright(in : VSOut) -> @location(0) vec4<f32> {
+  let c = textureSample(tex, smpl, in.uv).rgb;
+  let l = max(max(c.r, c.g), c.b);
+  let k = max(l - pars[0].x, 0.0) / max(l, 1e-4) * pars[0].y;
+  return vec4<f32>(c * k, 1.0);
+}
+
+@fragment fn fsBlur(in : VSOut) -> @location(0) vec4<f32> {
+  let dir = pars[1].xy;
+  var acc = textureSample(tex, smpl, in.uv).rgb * 0.227027;
+  var w = 0.227027;
+  for (var i = 1; i <= 4; i = i + 1) {
+    let off = dir * f32(i) * pars[1].z;
+    let w2 = 1.0 - (f32(i) - 0.5) / 4.5;
+    acc += textureSample(tex, smpl, in.uv + off).rgb * w2;
+    acc += textureSample(tex, smpl, in.uv - off).rgb * w2;
+    w += 2.0 * w2;
+  }
+  return vec4<f32>(acc / w, 1.0);
+}
+
+fn aces(x : vec3<f32>) -> vec3<f32> {
+  return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14),
+               vec3<f32>(0.0), vec3<f32>(1.0));
+}
+fn bayer4(p : vec2<f32>) -> f32 {
+  let i = vec2<i32>(p);
+  var m = array<f32, 16>(0.0, 8.0, 2.0, 10.0, 12.0, 4.0, 14.0, 6.0,
+                        3.0, 11.0, 1.0, 9.0, 15.0, 7.0, 13.0, 5.0);
+  return f32(m[(i.y & 3) * 4 + (i.x & 3)]) / 17.0;
+}
+
+@group(0) @binding(4) var texBloom : texture_2d<f32>;
+
+@fragment fn fsComp(in : VSOut) -> @location(0) vec4<f32> {
+  let px = in.uv * pars[0].zw;                     // pars[0].zw = HDR size in pixels
+  let ca = pars[1].w * 0.0035;
+  var col = vec3<f32>(
+      textureSample(tex, smpl, in.uv + vec2<f32>(ca, 0.0)).r,
+      textureSample(tex, smpl, in.uv).g,
+      textureSample(tex, smpl, in.uv - vec2<f32>(ca, 0.0)).b);
+  col += textureSample(texBloom, smpl, in.uv).rgb * pars[1].x;
+  col *= pars[1].y;
+  col = aces(col);
+  let vig = 1.0 - smoothstep(0.30, 1.30, length(in.uv - 0.5) * 1.45);
+  col *= mix(0.70, 1.0, vig);
+  let scan = 0.965 + 0.035 * sin(in.pos.y * 3.14159);
+  col *= scan;
+  col += vec3<f32>(0.002, 0.006, 0.014) * (1.0 - vig);
+  col = clamp(col + (bayer4(px) - 0.5) * 0.0063, vec3<f32>(0.0), vec3<f32>(1.0));
+  let lo = col * 12.92;
+  let hi = pow(max(col, vec3<f32>(0.0001)), vec3<f32>(1.0 / 2.4)) * 1.055 - 0.055;
+  return vec4<f32>(mix(lo, hi, step(vec3<f32>(0.0031308), col)), 1.0);
+}
+`;
+
+/* ---------- 6. renderer ---------- */
+const canvas = document.getElementById('c');
+const ERRORS = [];
+function pushError(msg) {                       // deduped, capped: the loop must not grow memory
+  const first = String(msg).split('\n')[0];
+  for (let i = 0; i < ERRORS.length; i++) if (ERRORS[i] === first) return;
+  if (ERRORS.length < 40) ERRORS.push(first);
+}
+function say(msg) {
+  const el = document.getElementById('err');
+  el.style.display = 'block'; el.textContent = msg;
+}
+const R = {                       // renderer state, everything allocated at init
+  ok: false, device: null, ctx: null, format: 'bgra8unorm',
+  w: 0, h: 0, bw: 0, bh: 0,
+  hdr: null, depth: null, bloomA: null, bloomB: null, sampler: null,
+  ubCam: null, ubField: null, ubBright: null, ubBlurH: null, ubBlurV: null, ubComp: null,
+  bufSpr: null, bufSeg: null, gridVB: null, gridIB: null, gridCount: 0,
+  pl: {}, bg: {}, d: {}
+};
+const camData = new Float32Array(48);     // Cam uniform: 12 vec4 = 192 bytes
+const fieldData = new Float32Array(24);   // 4 vec4 src + pars + pars2
+const parsData = new Float32Array(8);     // per-pass params (one buffer per pass role)
+const sprData = new Float32Array(MAX_SPRITE * SPRITE_STRIDE);
+const segData = new Float32Array(MAX_SEG * SEG_STRIDE);
+const mProj = M4(), mView = M4(), mVP = M4();
+
+function makeTex(w, h, format, usage) {
+  return R.device.createTexture({ size: [w, h], format, usage, sampleCount: 1 });
+}
+// Views are created once with their texture: getCurrentTexture aside, nothing
+// here may allocate per frame (plan 4/C2).
+function texViews(t) { return t && !t._view ? (t._view = t.createView()) : t && t._view; }
+
+function buildTargets() {
+  const dpr = Math.min(window.devicePixelRatio || 1, CFG.dpr);
+  const w = Math.max(64, Math.round(canvas.clientWidth * dpr));
+  const h = Math.max(64, Math.round(canvas.clientHeight * dpr));
+  if (R.w === w && R.h === h) return;
+  R.w = w; R.h = h;
+  R.bw = Math.max(32, Math.round(w * CFG.bloom));
+  R.bh = Math.max(32, Math.round(h * CFG.bloom));
+  canvas.width = w; canvas.height = h;
+  if (R.hdr) { R.hdr.destroy(); R.depth.destroy(); R.bloomA.destroy(); R.bloomB.destroy(); }
+  R.hdr = makeTex(w, h, 'rgba16float',
+    GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING);
+  R.depth = makeTex(w, h, 'depth32float', GPUTextureUsage.RENDER_ATTACHMENT);
+  R.bloomA = makeTex(R.bw, R.bh, 'rg11b10ufloat',
+    GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING);
+  R.bloomB = makeTex(R.bw, R.bh, 'rg11b10ufloat',
+    GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING);
+  buildPostGroups();
+}
+
+function shader(code, label) {
+  return R.device.createShaderModule({ code, label });
+}
+
+async function initGPU() {
+  if (!navigator.gpu) { say('WebGPU is not available in this browser.'); return false; }
+  const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' });
+  if (!adapter) { say('No WebGPU adapter was found.'); return false; }
+  const want = ['float32-filterable', 'rg11b10ufloat-renderable'];
+  const feats = want.filter(f => adapter.features.has(f));
+  R.device = await adapter.requestDevice({ requiredFeatures: feats });
+  R.device.onuncapturederror = e => { pushError((e.error && e.error.message) || String(e)); };
+  R.device.lost.then(info => { pushError('device lost: ' + info.reason); });
+  R.ctx = canvas.getContext('webgpu');
+  R.format = navigator.gpu.getPreferredCanvasFormat();
+  R.ctx.configure({ device: R.device, format: R.format, alphaMode: 'opaque' });
+
+  R.sampler = R.device.createSampler({ magFilter: 'linear', minFilter: 'linear', addressModeU: 'clamp-to-edge', addressModeV: 'clamp-to-edge' });
+  const mk = (size) => R.device.createBuffer({ size, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+  R.ubCam = mk(192); R.ubField = mk(96);
+  R.ubBright = mk(32); R.ubBlurH = mk(32); R.ubBlurV = mk(32); R.ubComp = mk(32);
+  R.bufSpr = R.device.createBuffer({ size: MAX_SPRITE * 48, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
+  R.bufSeg = R.device.createBuffer({ size: MAX_SEG * 48, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
+
+  // gravity-grid mesh over [-12,12]^2 with the world height added in the vertex shader
+  const N = CFG.grid, S = 12, verts = new Float32Array((N + 1) * (N + 1) * 2);
+  for (let j = 0; j <= N; j++) for (let i = 0; i <= N; i++) {
+    const o = (j * (N + 1) + i) * 2;
+    verts[o] = -S + (2 * S * i) / N; verts[o + 1] = -S + (2 * S * j) / N;
+  }
+  const idx = new Uint16Array(N * N * 6);
+  for (let j = 0, k = 0; j < N; j++) for (let i = 0; i < N; i++) {
+    const a = j * (N + 1) + i, b = a + 1, c = a + N + 1, d = c + 1;
+    idx[k++] = a; idx[k++] = c; idx[k++] = b; idx[k++] = b; idx[k++] = c; idx[k++] = d;
+  }
+  R.gridVB = R.device.createBuffer({ size: verts.byteLength, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
+    mappedAtCreation: true });
+  new Float32Array(R.gridVB.getMappedRange()).set(verts); R.gridVB.unmap();
+  R.gridIB = R.device.createBuffer({ size: idx.byteLength, usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST,
+    mappedAtCreation: true });
+  new Uint16Array(R.gridIB.getMappedRange()).set(idx); R.gridIB.unmap();
+  R.gridCount = idx.length;
+
+  const mBg = shader(SH.bg, 'bg'), mGrid = shader(SH.grid, 'grid'),
+        mSpr = shader(SH.sprite, 'sprite'), mSeg = shader(SH.seg, 'seg'), mPost = shader(SH.post, 'post');
+  const L = (entries) => R.device.createBindGroupLayout({ entries });
+  const u = GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT;
+  const layFull = L([{ binding: 0, visibility: u, buffer: { type: 'uniform' } },
+                     { binding: 1, visibility: u, buffer: { type: 'uniform' } }]);
+  const laySpr = L([{ binding: 0, visibility: u, buffer: { type: 'uniform' } },
+                    { binding: 2, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } }]);
+  const layPost = L([{ binding: 1, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
+                     { binding: 2, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'filtering' } },
+                     { binding: 3, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } }]);
+  const layComp = L([{ binding: 1, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
+                     { binding: 2, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'filtering' } },
+                     { binding: 3, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
+                     { binding: 4, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } }]);
+
+  const OPAQUE = { format: 'rgba16float', blend: undefined };
+  const ADD = { format: 'rgba16float',
+    blend: { color: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
+             alpha: { srcFactor: 'one', dstFactor: 'one', operation: 'add' } } };
+  const DEPTH_ON = { format: 'depth32float', depthWriteEnabled: true, depthCompare: 'less' };
+  const DEPTH_RO = { format: 'depth32float', depthWriteEnabled: false, depthCompare: 'less' };
+  const DEPTH_NEVER = { format: 'depth32float', depthWriteEnabled: false, depthCompare: 'always' };
+  const P = (opts) => R.device.createRenderPipeline(opts);
+
+  R.pl.bg = P({ layout: R.device.createPipelineLayout({ bindGroupLayouts: [layFull] }),
+    vertex: { module: mBg, entryPoint: 'vsFull' }, fragment: { module: mBg, entryPoint: 'fsBg', targets: [OPAQUE] },
+    primitive: { topology: 'triangle-list' }, depthStencil: DEPTH_NEVER });
+  R.pl.grid = P({ layout: R.device.createPipelineLayout({ bindGroupLayouts: [layFull] }),
+    vertex: { module: mGrid, entryPoint: 'vsGrid', buffers: [{ arrayStride: 8, attributes: [{ shaderLocation: 0, offset: 0, format: 'float32x2' }] }] },
+    fragment: { module: mGrid, entryPoint: 'fsGrid', targets: [ADD] },
+    primitive: { topology: 'triangle-list' }, depthStencil: DEPTH_ON });
+  R.pl.spr = P({ layout: R.device.createPipelineLayout({ bindGroupLayouts: [laySpr] }),
+    vertex: { module: mSpr, entryPoint: 'vsSpr' }, fragment: { module: mSpr, entryPoint: 'fsSpr', targets: [ADD] },
+    primitive: { topology: 'triangle-strip' }, depthStencil: DEPTH_RO });
+  R.pl.seg = P({ layout: R.device.createPipelineLayout({ bindGroupLayouts: [laySpr] }),
+    vertex: { module: mSeg, entryPoint: 'vsSeg' }, fragment: { module: mSeg, entryPoint: 'fsSeg', targets: [ADD] },
+    primitive: { topology: 'triangle-strip' }, depthStencil: DEPTH_RO });
+  R.pl.bright = P({ layout: R.device.createPipelineLayout({ bindGroupLayouts: [layPost] }),
+    vertex: { module: mPost, entryPoint: 'vsFull' }, fragment: { module: mPost, entryPoint: 'fsBright',
+      targets: [{ format: 'rg11b10ufloat' }] } });
+  R.pl.blur = P({ layout: R.device.createPipelineLayout({ bindGroupLayouts: [layPost] }),
+    vertex: { module: mPost, entryPoint: 'vsFull' }, fragment: { module: mPost, entryPoint: 'fsBlur',
+      targets: [{ format: 'rg11b10ufloat' }] } });
+  R.pl.comp = P({ layout: R.device.createPipelineLayout({ bindGroupLayouts: [layComp] }),
+    vertex: { module: mPost, entryPoint: 'vsFull' }, fragment: { module: mPost, entryPoint: 'fsComp',
+      targets: [{ format: R.format }] } });
+  R.layouts = { layFull, laySpr, layPost, layComp };
+  buildTargets();
+  return true;
+}
+
+/* ---------- 7. game state (everything preallocated) ---------- */
+const G = {
+  state: 'AIMING', level: 0, levelDef: LEVELS[0], world: null, goal: LEVELS[0].goal,
+  s: new Float64Array(6), simTime: 0, fuel: CFG.energy, shots: 0, jumps: 0,
+  rewindSec: 0, flightTime: 0, paused: false, freeze: false, hudOn: CFG.hud,
+  elev: 0, drain: 1, movingSrc: false,
+  layers: { grid: true, bg: true, glow: true, bloom: true, trail: true, forecast: true }
+};
+const ring = PHYS.makeRing(4096);
+const trail = { cap: 2048, mask: 2047, head: 0, count: 0, p: new Float32Array(2048 * 3), brk: new Uint8Array(2048) };
+const fxA = { cap: 24, n: 0, d: new Float32Array(24 * 6) };        // x y z age r g b (6 stride w/ pad)
+const fcPts = new Float32Array(CFG.frames * 3);
+const fcState = new Float64Array(6);
+const evOut = new Float64Array(3);
+const tmpV = new Float64Array(3), tmpL = new Float64Array(3), tmpAim = new Float64Array(3);
+const auditBuf = new Float64Array(4096 * 3);   // float64: A7 compares against the exact reference
+const pBright = new Float32Array(8), pBlurH = new Float32Array(8), pBlurV = new Float32Array(8), pComp = new Float32Array(8);
+let sprN = 0, segN = 0, timeS = 0, lastMs = 0, raf = 0;
+const frameLog = new Float32Array(2048);
+let frameLogN = 0, frameNo = 0, physMs = 0, gpuMs = 0, hudAcc = 0;
+const keys = { space: false, shift: false };
+
+const cam = {
+  yaw: -0.55, pitch: 0.55, dist: CFG.dist, follow: true,
+  fx: 0, fy: 0, fz: 0, ex: 0, ey: 0, ez: 0,
+  rx: 1, ry: 0, rz: 0, ux: 0, uy: 1, uz: 0, nx: 0, ny: 0, nz: -1
+};
+const aim = { active: false, x0: 0, y0: 0, x1: 0, y1: 0, dragging: false };
+
+function loadLevel(i) {
+  G.level = ((i % 3) + 3) % 3;
+  const L = LEVELS[G.level];
+  G.levelDef = L;
+  const w = PHYS.makeWorld();
+  for (const b of L.bodies) w.bodies.push({ x: b.x, y: b.y, z: b.z, m: b.m, r: b.r, kind: b.kind, path: b.path || null });
+  for (const q of L.repellers) w.repellers.push({ x: q.x, y: q.y, z: q.z, sigma: q.sigma, R: q.R });
+  for (const p of L.portals) {
+    const nx = Math.cos(p.pitch) * Math.sin(p.yaw), ny = Math.sin(p.pitch), nz = Math.cos(p.pitch) * Math.cos(p.yaw);
+    const f = PHYS.makeFrame(nx, ny, nz, 0, 1, 0);
+    w.portals.push({ x: p.x, y: p.y, z: p.z, w: p.w,
+      nx: f.nx, ny: f.ny, nz: f.nz, tx: f.tx, ty: f.ty, tz: f.tz, ux: f.ux, uy: f.uy, uz: f.uz });
+  }
+  G.goal = L.goal;
+  w.goal = { x: L.goal.x, y: L.goal.y, z: L.goal.z, r: L.goal.r, vCap: L.vCap };
+  G.world = w;
+  G.movingSrc = L.bodies.some(b => !!b.path);
+  G.drain = CFG.energy / L.time;
+  resetProbe();
+  document.getElementById('lvlNo').textContent = String(G.level + 1);
+  document.getElementById('lvlName').textContent = L.name;
+  document.getElementById('lvlHint').textContent = L.hint;
+  document.getElementById('bNext').disabled = G.level === 2;
+  document.getElementById('bPrev').disabled = G.level === 0;
+}
+function resetProbe() {
+  const L = G.levelDef;
+  G.s[0] = L.start[0]; G.s[1] = L.start[1]; G.s[2] = L.start[2];
+  G.s[3] = G.s[4] = G.s[5] = 0;
+  G.state = 'AIMING'; G.simTime = 0; G.fuel = CFG.energy; G.jumps = 0;
+  G.flightTime = 0; G.rewindSec = 0;
+  ring.clear(); trail.head = 0; trail.count = 0; fxA.n = 0;
+  hideResult();
+  setMsg('drag with the left mouse button \u2014 release to launch');
+}
+
+/* ---------- 8. simulation ---------- */
+function addTrailPoint(x, y, z, brk) {
+  const i = trail.head;
+  trail.p[i * 3] = x; trail.p[i * 3 + 1] = y; trail.p[i * 3 + 2] = z; trail.brk[i] = brk;
+  trail.head = (trail.head + 1) & trail.mask;
+  if (trail.count < trail.cap) trail.count++;
+}
+function setTrailHead(h) { trail.head = h & trail.mask; if (trail.count > h) trail.count = h < 0 ? 0 : h; }
+function addBurst(x, y, z, r, g, b) {
+  if (fxA.n >= fxA.cap) return;
+  const o = fxA.n * 6;
+  fxA.d[o] = x; fxA.d[o + 1] = y; fxA.d[o + 2] = z; fxA.d[o + 3] = 0; fxA.d[o + 4] = r; fxA.d[o + 5] = g;
+  fxA.n++;
+}
+function crash(why) {
+  if (G.state === 'WON') return;
+  G.state = 'CRASHED';
+  addBurst(G.s[0], G.s[1], G.s[2], 1.0, 0.45, 0.15);
+  setMsg(why + ' \u2014 hold SPACE to reverse time');
+}
+function win() {
+  G.state = 'WON';
+  addBurst(G.s[0], G.s[1], G.s[2], 0.35, 1.0, 0.8);
+  showResult();
+}
+function endRewind(atStart) {
+  if (atStart || ring.count === 0) { G.state = 'AIMING'; resetProbe(); }
+  else G.state = 'FLYING';
+}
+function launch(vx, vy, vz) {
+  G.s[3] = vx; G.s[4] = vy; G.s[5] = vz;
+  G.state = 'FLYING'; G.simTime = 0; G.fuel = CFG.energy; G.shots++;
+  G.jumps = 0; G.rewindSec = 0; G.flightTime = 0; evOut[0] = 0;
+  ring.clear(); trail.head = 0; trail.count = 0; fxA.n = 0;
+  addTrailPoint(G.s[0], G.s[1], G.s[2], 0);
+  ring.push(G.s, 0, PHYS.energy(G.world, 0, G.s), G.fuel, trail.head, 0, 0, 0, 0);
+  setMsg('SPACE reverses time');
+}
+function fastForward(steps) {
+  const h = CFG.dt;
+  for (let i = 0; i < steps; i++) {
+    const ev = PHYS.stepWithEvents(G.world, G.s, G.simTime, h, CFG.integ, evOut);
+    G.simTime += h;
+    const brk = ev === PHYS.EV_PORTAL ? 1 : 0;
+    addTrailPoint(G.s[0], G.s[1], G.s[2], brk);
+    ring.push(G.s, G.simTime, PHYS.energy(G.world, G.simTime, G.s), G.fuel, trail.head, brk, G.jumps, 0, 0);
+    if (ev === PHYS.EV_CRASH) { G.state = 'CRASHED'; break; }
+    if (ev === PHYS.EV_GOAL) { G.state = 'WON'; break; }
+  }
+}
+function stepPhysics(dt) {
+  if (G.freeze || G.paused) return;
+  const h = CFG.dt;
+  if (G.state === 'REWIND') {
+    const rate = keys.shift ? 3 : 1;
+    let n = Math.max(1, Math.round(dt / h)) * rate;
+    while (n-- > 0) {
+      const o = ring.pop(G.s);
+      if (o < 0) { endRewind(true); return; }
+      G.simTime = ring.f64[o + 6];
+      G.fuel = Math.min(CFG.energy, ring.f32[o] + CFG.rewindGain * G.drain * h);
+      setTrailHead(ring.f32[o + 1] | 0);
+      G.jumps = ring.f32[o + 3] | 0;
+      G.rewindSec += h;
+      if (G.flightTime > 0) G.flightTime -= Math.min(G.flightTime, h);
+    }
+    if (ring.count === 0) endRewind(true);
+    return;
+  }
+  if (G.state !== 'FLYING') return;
+  let steps = Math.round(dt / h);
+  if (steps > 8) steps = 8;
+  for (let i = 0; i < steps; i++) {
+    const ev = PHYS.stepWithEvents(G.world, G.s, G.simTime, h, CFG.integ, evOut);
+    G.simTime += h; G.flightTime += h; G.fuel -= G.drain * h;
+    const brk = ev === PHYS.EV_PORTAL ? 1 : 0;
+    if (ev === PHYS.EV_PORTAL) { G.jumps = evOut[0]; addBurst(G.s[0], G.s[1], G.s[2], 0.55, 0.25, 1.0); }
+    addTrailPoint(G.s[0], G.s[1], G.s[2], brk);
+    ring.push(G.s, G.simTime, PHYS.energy(G.world, G.simTime, G.s), G.fuel, trail.head, brk, G.jumps, 0, 0);
+    if (ev === PHYS.EV_CRASH) { crash('probe burned up'); break; }
+    if (ev === PHYS.EV_GOAL) { win(); break; }
+    if (G.fuel <= 0) { G.fuel = 0; crash('time-energy exhausted'); break; }
+    if (Math.abs(G.s[0]) > 24 || Math.abs(G.s[2]) > 24 || Math.abs(G.s[1]) > 18) { crash('probe left the sector'); break; }
+  }
+}
+function aimVelocity(out) {
+  if (scriptedV && !aim.dragging) {
+    out[0] = scriptedV[0]; out[1] = scriptedV[1]; out[2] = scriptedV[2];
+    return Math.hypot(scriptedV[0], scriptedV[1], scriptedV[2]);
+  }
+  const tan = Math.tan(CFG.fov * 0.5);
+  const perPx = (2 * cam.dist * tan) / R.h;
+  const sx = -(aim.x1 - aim.x0), sy = (aim.y1 - aim.y0);
+  let wx = cam.rx * sx + cam.ux * sy;
+  let wy = cam.ry * sx + cam.uy * sy;
+  let wz = cam.rz * sx + cam.uz * sy;
+  const dragLen = Math.hypot(sx, sy) / (0.34 * R.h);
+  const mag = Math.min(dragLen, 1) * CFG.maxSpeed * Math.sqrt(perPx * 26);
+  const hl = Math.hypot(wx, wz);
+  if (hl < 1e-6) { out[0] = out[1] = out[2] = 0; return mag; }
+  const ce = Math.cos(G.elev), se = Math.sin(G.elev);
+  out[0] = (wx / hl) * ce * mag; out[1] = se * mag; out[2] = (wz / hl) * ce * mag;
+  return mag;
+}
+let fcSpeed = 0;
+function updateForecast() {
+  if (G.state === 'REWIND') return;
+  if (G.state === 'AIMING') { fcSpeed = aimVelocity(tmpAim); fcState.set(G.s); fcState[3] = tmpAim[0]; fcState[4] = tmpAim[1]; fcState[5] = tmpAim[2]; }
+  else { fcState.set(G.s); fcSpeed = Math.hypot(G.s[3], G.s[4], G.s[5]); }
+  PHYS.forecast(G.world, fcState, G.simTime, CFG.dt, CFG.frames, 4, CFG.integ, fcPts);
+}
+
+/* ---------- 9. camera + per-frame GPU input ---------- */
+function updateCamera(dt) {
+  let tx = G.s[0], ty = G.s[1], tz = G.s[2];
+  if (G.state === 'AIMING' && cam.follow) {
+    tx = (G.s[0] + G.goal.x) * 0.30; ty = 0; tz = (G.s[2] + G.goal.z) * 0.30;
+  }
+  if (!cam.follow) { tx = cam.fx; ty = cam.fy; tz = cam.fz; }
+  const k = 1 - Math.exp(-dt * 3.4);
+  cam.fx += (tx - cam.fx) * k; cam.fy += (ty - cam.fy) * k; cam.fz += (tz - cam.fz) * k;
+  const cp = Math.cos(cam.pitch), sp = Math.sin(cam.pitch);
+  cam.ex = cam.fx + cam.dist * cp * Math.sin(cam.yaw);
+  cam.ey = cam.fy + cam.dist * sp;
+  cam.ez = cam.fz + cam.dist * cp * Math.cos(cam.yaw);
+  mLookAt(mView, cam.ex, cam.ey, cam.ez, cam.fx, cam.fy, cam.fz, 0, 1, 0);
+  mPersp(mProj, CFG.fov, R.w / Math.max(1, R.h), 0.1, 260);
+  mMul(mVP, mProj, mView);
+  cam.rx = mView[0]; cam.ry = mView[4]; cam.rz = mView[8];
+  cam.ux = mView[1]; cam.uy = mView[5]; cam.uz = mView[9];
+  cam.nx = -mView[2]; cam.ny = -mView[6]; cam.nz = -mView[10];
+  camData.set(mVP, 0); camData.set(mView, 16);
+  camData[32] = cam.ex; camData[33] = cam.ey; camData[34] = cam.ez; camData[35] = timeS;
+  camData[36] = cam.rx; camData[37] = cam.ry; camData[38] = cam.rz; camData[39] = R.w / Math.max(1, R.h);
+  camData[40] = cam.ux; camData[41] = cam.uy; camData[42] = cam.uz; camData[43] = Math.tan(CFG.fov * 0.5);
+  camData[44] = cam.nx; camData[45] = cam.ny; camData[46] = cam.nz;
+  camData[47] = (2 * Math.tan(CFG.fov * 0.5)) / Math.max(1, R.h);
+}
+function gridHeight(x, z) {
+  let h = 0;
+  for (let i = 0; i < G.world.bodies.length; i++) {
+    const b = G.world.bodies[i];
+    if (b.m <= 0) continue;
+    PHYS.bodyPos(b, G.simTime, tmpV);
+    const dx = x - tmpV[0], dz = z - tmpV[2], d2 = dx * dx + dz * dz;
+    h += b.m / (0.55 + d2 * 0.30);
+  }
+  return -h * 0.9;
+}
+function updateFieldUniform() {
+  let n = 0;
+  for (let i = 0; i < G.world.bodies.length && n < 3; i++) {
+    const b = G.world.bodies[i];
+    if (b.m <= 0) continue;
+    PHYS.bodyPos(b, G.simTime, tmpV);
+    fieldData[n * 4] = tmpV[0]; fieldData[n * 4 + 1] = tmpV[1]; fieldData[n * 4 + 2] = tmpV[2];
+    fieldData[n * 4 + 3] = b.m; n++;
+  }
+  for (; n < 4; n++) { fieldData[n * 4] = 0; fieldData[n * 4 + 1] = 0; fieldData[n * 4 + 2] = 0; fieldData[n * 4 + 3] = 0; }
+  fieldData[16] = 0; fieldData[17] = 0.9; fieldData[18] = 1.0; fieldData[19] = 0;
+  fieldData[20] = 1.15; fieldData[21] = 16; fieldData[22] = 46; fieldData[23] = 0;
+}
+function pushSpr(x, y, z, size, r, g, b, kind, alpha, phase) {
+  if (sprN >= MAX_SPRITE) return;
+  const o = sprN * SPRITE_STRIDE;
+  sprData[o] = x; sprData[o + 1] = y; sprData[o + 2] = z; sprData[o + 3] = size;
+  sprData[o + 4] = r; sprData[o + 5] = g; sprData[o + 6] = b; sprData[o + 7] = kind;
+  sprData[o + 8] = alpha; sprData[o + 9] = phase; sprData[o + 10] = 0; sprData[o + 11] = 0;
+  sprN++;
+}
+function pushSeg(ax, ay, az, bx, by, bz, wpx, r, g, b, alpha, dash) {
+  if (segN >= MAX_SEG) return;
+  const o = segN * SEG_STRIDE;
+  segData[o] = ax; segData[o + 1] = ay; segData[o + 2] = az; segData[o + 3] = wpx;
+  segData[o + 4] = bx; segData[o + 5] = by; segData[o + 6] = bz; segData[o + 7] = dash;
+  segData[o + 8] = r; segData[o + 9] = g; segData[o + 10] = b; segData[o + 11] = alpha;
+  segN++;
+}
+function buildInstances() {
+  sprN = 0; segN = 0;
+  if (!G.layers.glow) return;
+  const bodies = G.world.bodies;
+  for (let i = 0; i < bodies.length; i++) {
+    const b = bodies[i];
+    PHYS.bodyPos(b, G.simTime, tmpV);
+    if (b.kind === 2) pushSpr(tmpV[0], tmpV[1], tmpV[2], b.r * 3.4, 0.62, 0.34, 1.0, 2, 1.0, timeS);
+    else if (b.kind === 3) pushSpr(tmpV[0], tmpV[1], tmpV[2], b.r * 2.7, 0.55, 0.63, 0.74, 3, 0.95, timeS);
+    else {
+      pushSpr(tmpV[0], tmpV[1], tmpV[2], b.r * 3.6, 1.0, 0.70, 0.30, 0, 1.0, timeS);
+      pushSpr(tmpV[0], tmpV[1], tmpV[2], b.r * 5.0, 0.45, 0.28, 0.10, 1, 0.22, timeS);
+    }
+  }
+  for (let i = 0; i < G.world.repellers.length; i++) {
+    const q = G.world.repellers[i];
+    pushSpr(q.x, q.y, q.z, q.R * 1.15, 0.20, 1.0, 0.62, 1, 0.30 + 0.10 * Math.sin(timeS * 1.7 + i), timeS);
+  }
+  for (let i = 0; i < G.world.portals.length; i++) {
+    const p = G.world.portals[i];
+    if (i === 0) pushSpr(p.x, p.y, p.z, p.w * 1.7, 0.35, 0.95, 1.0, 4, 1.0, timeS);
+    else pushSpr(p.x, p.y, p.z, p.w * 1.7, 1.0, 0.30, 0.85, 4, 1.0, timeS);
+  }
+  const g = G.goal;
+  pushSpr(g.x, g.y, g.z, g.r * 2.6, 0.35, 1.0, 0.72, 5, 1.0, timeS);
+  // probe, its halo and the depth-cue shadow on the warped grid
+  pushSpr(G.s[0], G.s[1], G.s[2], 0.62, 0.35, 0.95, 1.0, 6, 1.0, timeS);
+  pushSpr(G.s[0], G.s[1], G.s[2], 1.5, 0.20, 0.55, 1.0, 1, 0.30, timeS);
+  pushSpr(G.s[0], gridHeight(G.s[0], G.s[2]), G.s[2], 1.1, 0.05, 0.35, 0.55, 8, 0.75, timeS);
+  for (let i = 0; i < fxA.n; i++) {
+    const o = i * 6, age = fxA.d[o + 3];
+    pushSpr(fxA.d[o], fxA.d[o + 1], fxA.d[o + 2], 0.6 + age * 9, fxA.d[o + 4], fxA.d[o + 5], 0.9, 7, Math.max(0, 1 - age), timeS);
+  }
+  for (let i = fxA.n - 1; i >= 0; i--) {           // age bursts, drop expired ones
+    fxA.d[i * 6 + 3] += 1 / 60;
+    if (fxA.d[i * 6 + 3] > 1.2) {
+      const last = (fxA.n - 1) * 6;
+      for (let c = 0; c < 6; c++) fxA.d[i * 6 + c] = fxA.d[last + c];
+      fxA.n--;
+    }
+  }
+  // probe trail (magenta near the probe, cyan behind it)
+  if (G.layers.trail) {
+    const n = trail.count;
+    for (let i = 0; i + 1 < n; i++) {
+      const a = (trail.head - n + i + trail.cap * 2) & trail.mask;
+      const b2 = (a + 1) & trail.mask;
+      if (trail.brk[b2]) continue;
+      const t0 = i / (n - 1), al = 0.05 + 0.9 * t0 * t0;
+      pushSeg(trail.p[a * 3], trail.p[a * 3 + 1], trail.p[a * 3 + 2],
+              trail.p[b2 * 3], trail.p[b2 * 3 + 1], trail.p[b2 * 3 + 2],
+              1.2 + 4.0 * t0, lerp(1.0, 0.20, t0), lerp(0.16, 0.92, t0), lerp(0.80, 1.0, t0), al, 0);
+    }
+  }
+  // 150-frame RK4 forecast
+  if (G.layers.forecast) {
+    for (let i = 0; i + 1 < CFG.frames; i++) {
+      const a = i * 3, b3 = a + 3;
+      if (fcPts[a] === fcPts[b3] && fcPts[a + 1] === fcPts[b3 + 1] && fcPts[a + 2] === fcPts[b3 + 2]) break;
+      pushSeg(fcPts[a], fcPts[a + 1], fcPts[a + 2], fcPts[b3], fcPts[b3 + 1], fcPts[b3 + 2],
+              2.4, 0.35, 0.95, 1.0, 0.85, 1);
+    }
+  }
+}
+
+function buildPostGroups() {
+  if (!R.hdr) return;
+  const B = (layout, entries) => R.device.createBindGroup({ layout, entries });
+  const L = R.layouts; if (!L) return;
+  R.bg.full = B(L.layFull, [{ binding: 0, resource: { buffer: R.ubCam } }, { binding: 1, resource: { buffer: R.ubField } }]);
+  R.bg.spr = B(L.laySpr, [{ binding: 0, resource: { buffer: R.ubCam } }, { binding: 2, resource: { buffer: R.bufSpr } }]);
+  R.bg.seg = B(L.laySpr, [{ binding: 0, resource: { buffer: R.ubCam } }, { binding: 2, resource: { buffer: R.bufSeg } }]);
+  R.bg.bright = B(L.layPost, [{ binding: 1, resource: texViews(R.hdr) }, { binding: 2, resource: R.sampler }, { binding: 3, resource: { buffer: R.ubBright } }]);
+  R.bg.blurAB = B(L.layPost, [{ binding: 1, resource: texViews(R.bloomA) }, { binding: 2, resource: R.sampler }, { binding: 3, resource: { buffer: R.ubBlurH } }]);
+  R.bg.blurBA = B(L.layPost, [{ binding: 1, resource: texViews(R.bloomB) }, { binding: 2, resource: R.sampler }, { binding: 3, resource: { buffer: R.ubBlurV } }]);
+  R.bg.comp = B(L.layComp, [{ binding: 1, resource: texViews(R.hdr) }, { binding: 2, resource: R.sampler },
+                            { binding: 3, resource: { buffer: R.ubComp } }, { binding: 4, resource: texViews(R.bloomA) }]);
+}
+
+/* ---------- 10. draw: six render passes, no per-frame allocation ---------- */
+function draw() {
+  const enc = R.device.createCommandEncoder();
+  const hv = texViews(R.hdr), dv = texViews(R.depth);
+  const q = R.device.queue;
+  q.writeBuffer(R.ubCam, 0, camData);
+  q.writeBuffer(R.ubField, 0, fieldData);
+
+  // P1 opaque: background sky + warped gravity grid (writes depth)
+  let p = enc.beginRenderPass({
+    colorAttachments: [{ view: hv, clearValue: { r: 0, g: 0, b: 0, a: 1 }, loadOp: 'clear', storeOp: 'store' }],
+    depthStencilAttachment: { view: dv, depthClearValue: 1, depthLoadOp: 'clear', depthStoreOp: 'store' }
+  });
+  if (G.layers.bg) { p.setPipeline(R.pl.bg); p.setBindGroup(0, R.bg.full); p.draw(3); }
+  if (G.layers.grid) {
+    p.setPipeline(R.pl.grid); p.setBindGroup(0, R.bg.full);
+    p.setVertexBuffer(0, R.gridVB); p.setIndexBuffer(R.gridIB, 'uint16');
+    p.drawIndexed(R.gridCount);
+  }
+  p.end();
+
+  // P2 additive glow: stars, portals, probe, goal, trail, forecast (reads depth, never writes)
+  p = enc.beginRenderPass({
+    colorAttachments: [{ view: hv, loadOp: 'load', storeOp: 'store' }],
+    depthStencilAttachment: { view: dv, depthClearValue: 1, depthLoadOp: 'load', depthStoreOp: 'discard' }
+  });
+  if (sprN) {
+    q.writeBuffer(R.bufSpr, 0, sprData, 0, sprN * SPRITE_STRIDE);
+    p.setPipeline(R.pl.spr); p.setBindGroup(0, R.bg.spr); p.draw(4, sprN);
+  }
+  if (segN) {
+    q.writeBuffer(R.bufSeg, 0, segData, 0, segN * SEG_STRIDE);
+    p.setPipeline(R.pl.seg); p.setBindGroup(0, R.bg.seg); p.draw(4, segN);
+  }
+  p.end();
+
+  if (G.layers.bloom) {
+    // P3 bright pass
+    pBright[0] = 0.75; pBright[1] = 1.0; pBright[2] = 1 / R.bw; pBright[3] = 1 / R.bh;
+    q.writeBuffer(R.ubBright, 0, pBright);
+    p = enc.beginRenderPass({ colorAttachments: [{ view: texViews(R.bloomA), loadOp: 'clear',
+      clearValue: { r: 0, g: 0, b: 0, a: 1 }, storeOp: 'store' }] });
+    p.setPipeline(R.pl.bright); p.setBindGroup(0, R.bg.bright); p.draw(3); p.end();
+    // P4/P5 separable blur, ping-ponged between the two half-res targets
+    pBlurH[0] = 1; pBlurH[1] = 0; pBlurH[2] = 1 / R.bw;
+    pBlurV[0] = 0; pBlurV[1] = 1; pBlurV[2] = 1 / R.bh;
+    q.writeBuffer(R.ubBlurH, 0, pBlurH); q.writeBuffer(R.ubBlurV, 0, pBlurV);
+    p = enc.beginRenderPass({ colorAttachments: [{ view: texViews(R.bloomB), loadOp: 'clear',
+      clearValue: { r: 0, g: 0, b: 0, a: 1 }, storeOp: 'store' }] });
+    p.setPipeline(R.pl.blur); p.setBindGroup(0, R.bg.blurAB); p.draw(3); p.end();
+    p = enc.beginRenderPass({ colorAttachments: [{ view: texViews(R.bloomA), loadOp: 'clear',
+      clearValue: { r: 0, g: 0, b: 0, a: 1 }, storeOp: 'store' }] });
+    p.setPipeline(R.pl.blur); p.setBindGroup(0, R.bg.blurBA); p.draw(3); p.end();
+  }
+
+  // P6 composite: bloom + chromatic aberration + ACES + vignette + scanline + dither -> sRGB
+  pComp[0] = R.w; pComp[1] = R.h;
+  pComp[4] = G.layers.bloom ? 0.55 : 0.0; pComp[5] = 1.0; pComp[7] = 1.0;
+  q.writeBuffer(R.ubComp, 0, pComp);
+  p = enc.beginRenderPass({ colorAttachments: [{ view: R.ctx.getCurrentTexture().createView(), loadOp: 'clear',
+    clearValue: { r: 0, g: 0, b: 0, a: 1 }, storeOp: 'store' }] });
+  p.setPipeline(R.pl.comp); p.setBindGroup(0, R.bg.comp); p.draw(3); p.end();
+  R.device.queue.submit([enc.finish()]);
+}
+
+/* ---------- 11. HUD ---------- */
+const H = {};
+['fps', 'ms', 'gpu', 'phys', 'tV', 'tA', 'tE', 'tL', 'tY', 'tG', 'tS', 'tH',
+ 'barFill', 'barNum', 'barRate', 'msg', 'result', 'rTitle', 'rStars', 'rTime',
+ 'rShots', 'rRewind', 'rEnergy', 'rPortals', 'over', 'bar'].forEach(id => { H[id] = document.getElementById(id); });
+let msgT = 0;
+function setMsg(t) { H.msg.textContent = t; msgT = 3.5; }
+function hideResult() { H.result.style.display = 'none'; }
+function showResult() {
+  const left = clamp(G.fuel / CFG.energy, 0, 1);
+  const stars = clamp(1 + Math.round(left * 2), 1, 3);
+  H.rStars.textContent = '\u2605'.repeat(stars) + '\u2606'.repeat(3 - stars);
+  H.rTime.textContent = G.flightTime.toFixed(2) + ' s';
+  H.rShots.textContent = String(G.shots);
+  H.rRewind.textContent = G.rewindSec.toFixed(2) + ' s';
+  H.rEnergy.textContent = (left * 100).toFixed(1);
+  H.rPortals.textContent = String(G.jumps);
+  H.rTitle.textContent = G.level === 2 ? 'ALL SECTORS CLEARED' : 'SECTOR CLEARED';
+  document.getElementById('bGo').disabled = G.level === 2;
+  H.result.style.display = 'block';
+  setMsg('docked \u2014 press ENTER for the next sector');
+}
+function updateHud(dt) {
+  H.barFill.style.width = (clamp(G.fuel / CFG.energy, 0, 1) * 100).toFixed(1) + '%';
+  H.barNum.textContent = G.fuel.toFixed(1);
+  H.barRate.textContent = (G.state === 'REWIND' ? 'recovering' : 'drain ' + G.drain.toFixed(2)) + ' /s';
+  H.bar.classList.toggle('rev', G.state === 'REWIND');
+  if (msgT > 0) { msgT -= dt; if (msgT <= 0) H.msg.textContent = ''; }
+  hudAcc += dt;
+  if (hudAcc < 0.1) return;
+  hudAcc = 0;
+  const s = G.s, w = G.world;
+  PHYS.accel(w, G.simTime, s[0], s[1], s[2], tmpAim);
+  PHYS.angmom(s, tmpL);
+  const speed = Math.hypot(s[3], s[4], s[5]);
+  H.tV.textContent = speed.toFixed(3);
+  H.tA.textContent = Math.hypot(tmpAim[0], tmpAim[1], tmpAim[2]).toFixed(4);
+  H.tE.textContent = PHYS.energy(w, G.simTime, s).toFixed(4);
+  H.tL.textContent = Math.hypot(tmpL[0], tmpL[1], tmpL[2]).toFixed(4);
+  H.tY.textContent = s[1].toFixed(3);
+  H.tG.textContent = Math.hypot(G.goal.x - s[0], G.goal.y - s[1], G.goal.z - s[2]).toFixed(2);
+  H.tS.textContent = G.state + (G.paused ? ' |PAUSED' : '');
+  H.tH.textContent = ring.count + ' / ' + ring.cap;
+  H.fps.textContent = (1000 / Math.max(1e-3, lastMs === 0 ? 16.7 : frameMsAvg())).toFixed(0);
+  H.ms.textContent = frameMsAvg().toFixed(2);
+  H.phys.textContent = physMs.toFixed(2);
+  H.gpu.textContent = gpuMs.toFixed(2);
+}
+
+/* ---------- 12. input ---------- */
+function evPos(e) {
+  const r = canvas.getBoundingClientRect();
+  return [e.clientX - r.left, e.clientY - r.top];
+}
+function bindInput() {
+  let orbit = null;
+  canvas.addEventListener('contextmenu', e => e.preventDefault());
+  canvas.addEventListener('pointerdown', e => {
+    const p = evPos(e);
+    canvas.setPointerCapture(e.pointerId);
+    if (e.button === 2) { orbit = { x: p[0], y: p[1] }; return; }
+    if (G.state === 'WON') return;
+    aim.active = true; aim.dragging = true;
+    aim.x0 = aim.x1 = p[0]; aim.y0 = aim.y1 = p[1];
+  });
+  canvas.addEventListener('pointermove', e => {
+    const p = evPos(e);
+    if (orbit) {
+      cam.yaw -= (p[0] - orbit.x) * 0.006;
+      cam.pitch = clamp(cam.pitch + (p[1] - orbit.y) * 0.005, -0.35, 1.45);
+      orbit.x = p[0]; orbit.y = p[1]; return;
+    }
+    if (aim.dragging) { aim.x1 = p[0]; aim.y1 = p[1]; }
+  });
+  const up = (e) => {
+    if (e.button === 2) { orbit = null; return; }
+    if (!aim.dragging) return;
+    aim.dragging = false;
+    const len = Math.hypot(aim.x1 - aim.x0, aim.y1 - aim.y0);
+    if (G.state === 'AIMING' && len > 8) launch(tmpAim[0], tmpAim[1], tmpAim[2]);
+    else if (G.state !== 'FLYING') aim.active = false;
+  };
+  canvas.addEventListener('pointerup', up);
+  canvas.addEventListener('pointercancel', () => { aim.dragging = false; orbit = null; });
+  canvas.addEventListener('wheel', e => {
+    e.preventDefault();
+    cam.dist = clamp(cam.dist * Math.exp(e.deltaY * 0.0012), 7, 70);
+  }, { passive: false });
+
+  window.addEventListener('keydown', e => {
+    if (e.repeat) return;
+    const k = e.key.toLowerCase();
+    if (k === ' ' || e.code === 'Space') { keys.space = true; e.preventDefault(); }
+    if (e.shiftKey) keys.shift = true;
+    if (k === 'r') { retry(); }
+    else if (k === '1') loadLevel(0); else if (k === '2') loadLevel(1); else if (k === '3') loadLevel(2);
+    else if (k === 'f') cam.follow = !cam.follow;
+    else if (k === 'c') resetCam();
+    else if (k === 'h') toggleHud();
+    else if (k === 'p') G.paused = !G.paused;
+    else if (k === 'q') G.elev = clamp(G.elev - 0.06, -1.2, 1.2);
+    else if (k === 'e') G.elev = clamp(G.elev + 0.06, -1.2, 1.2);
+    else if (k === 'enter' && G.state === 'WON') nextLevel();
+  });
+  window.addEventListener('keyup', e => {
+    if (e.key === ' ' || e.code === 'Space') keys.space = false;
+    if (!e.shiftKey) keys.shift = false;
+  });
+  window.addEventListener('blur', () => { keys.space = false; aim.dragging = false; });
+  window.addEventListener('resize', () => { buildTargets(); });
+
+  const on = (id, fn) => document.getElementById(id).addEventListener('click', fn);
+  on('bStart', () => { H.over.classList.add('hidden'); canvas.focus(); });
+  on('bRetry', () => retry());
+  on('bPrev', () => loadLevel(G.level - 1));
+  on('bNext', () => nextLevel());
+  on('bAgain', () => { retry(); });
+  on('bGo', () => nextLevel());
+}
+function resetCam() {
+  cam.yaw = -0.55; cam.pitch = 0.55; cam.dist = CFG.dist; cam.follow = true;
+  updateCamera(0);
+}
+function toggleHud() {
+  G.hudOn = !G.hudOn;
+  document.querySelectorAll('.hud').forEach(el => { if (el.id !== 'c') el.classList.toggle('hidden', !G.hudOn); });
+}
+function retry() { resetProbe(); }
+function nextLevel() { if (G.level < 2) loadLevel(G.level + 1); else resetProbe(); }
+
+/* ---------- 13. frame loop ---------- */
+function frameMsAvg() {                          // mean of the last 120 frames (ring, no alloc)
+  const n = Math.min(frameLogN, frameLog.length, 120);
+  if (!n) return 16.7;
+  let sum = 0;
+  for (let i = 0; i < n; i++) sum += frameLog[(frameNo - 1 - i) & 2047];
+  return sum / n;
+}
+function frameStep(dt) {
+  if (keys.space) {
+    if (G.state === 'FLYING' || G.state === 'CRASHED') G.state = 'REWIND';
+  } else if (G.state === 'REWIND') endRewind(false);
+  const t0 = performance.now();
+  stepPhysics(dt);
+  updateForecast();
+  updateCamera(dt);
+  updateFieldUniform();
+  buildInstances();
+  physMs = physMs * 0.9 + (performance.now() - t0) * 0.1;
+  draw();
+  updateHud(dt);
+}
+function frame(now) {
+  raf = requestAnimationFrame(frame);
+  const ms = lastMs ? now - lastMs : 16.7;
+  lastMs = now;
+  const dt = clamp(ms / 1000, 0, 0.05);
+  timeS += dt;
+  frameLog[frameNo & 2047] = ms; frameLogN++; frameNo++;
+  frameStep(dt);
+}
+
+/* ---------- 14. scripted critic frames + test API ---------- */
+const FRAMES = [
+  { name: 'aim-slingshot', level: 0, cam: [-0.55, 0.62, 26], v: [2.30, 0, 1.30], steps: 0 },
+  { name: 'sling-around', level: 0, cam: [-1.25, 0.34, 20], v: [2.32, 0, 1.32], steps: 900 },
+  { name: 'binary-eight', level: 1, cam: [-2.30, 1.00, 24], v: [2.10, 0, 1.85], steps: 1000 },
+  { name: 'portal-jump', level: 1, cam: [-0.20, 0.22, 21], v: [2.45, 0, 1.10], steps: 1500 },
+  { name: 'black-hole', level: 2, cam: [-1.45, 0.50, 23], v: [2.05, 0.35, 1.55], steps: 1800 },
+  { name: 'rewind-window', level: 2, cam: [-0.85, 0.14, 17], v: [1.95, 0.30, -1.20], steps: 2400 }
+];
+let scriptedV = null;
+function rewindSteps(n) {
+  for (let i = 0; i < n; i++) {
+    const o = ring.pop(G.s);
+    if (o < 0) break;
+    G.simTime = ring.f64[o + 6];
+    setTrailHead(ring.f32[o + 1] | 0);
+    G.jumps = ring.f32[o + 3] | 0;
+  }
+}
+function setFrame(i) {
+  const f = FRAMES[i];
+  if (!f) return '';
+  loadLevel(f.level);
+  cam.yaw = f.cam[0]; cam.pitch = f.cam[1]; cam.dist = f.cam[2]; cam.follow = false;
+  cam.fx = 0; cam.fy = 0; cam.fz = 0;
+  if (f.v) {
+    launch(f.v[0], f.v[1], f.v[2]);
+    fastForward(f.steps);
+    if (/rewind/.test(f.name)) rewindSteps(500);
+    G.state = /aim/.test(f.name) ? 'AIMING' : (G.state === 'AIMING' ? 'AIMING' : G.state);
+  } else {
+    scriptedV = null;
+  }
+  if (/aim/.test(f.name)) { G.state = 'AIMING'; scriptedV = f.v ? f.v.slice() : null; }
+  aim.active = /aim/.test(f.name);
+  return f.name;
+}
+const statsOut = { frame: 0, ms: 0, fps: 0, phys: 0, gpu: 0, state: '', level: 0, simTime: 0,
+                   x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, speed: 0, energy: 0, al: 0,
+                   fuel: 0, ring: 0, overwrites: 0, spr: 0, seg: 0, jumps: 0, errors: 0 };
+function getStats() {
+  const s = G.s;
+  statsOut.frame = frameNo; statsOut.ms = frameMsAvg(); statsOut.fps = 1000 / Math.max(1e-3, frameMsAvg());
+  statsOut.phys = physMs; statsOut.gpu = gpuMs; statsOut.state = G.state; statsOut.level = G.level + 1;
+  statsOut.simTime = G.simTime;
+  statsOut.x = s[0]; statsOut.y = s[1]; statsOut.z = s[2];
+  statsOut.vx = s[3]; statsOut.vy = s[4]; statsOut.vz = s[5];
+  statsOut.speed = Math.hypot(s[3], s[4], s[5]);
+  statsOut.energy = PHYS.energy(G.world, G.simTime, s);
+  PHYS.accel(G.world, G.simTime, s[0], s[1], s[2], tmpAim);
+  statsOut.al = Math.hypot(tmpAim[0], tmpAim[1], tmpAim[2]);
+  statsOut.fuel = G.fuel; statsOut.ring = ring.count; statsOut.overwrites = ring.overwrites;
+  statsOut.spr = sprN; statsOut.seg = segN; statsOut.jumps = G.jumps; statsOut.errors = ERRORS.length;
+  return statsOut;
+}
+// A7: record n forward steps, then unwind them through the ring and compare.
+function auditRewind(n) {
+  const w = G.world, h = CFG.dt, step = PHYS.STEPS[CFG.integ];
+  const s = new Float64Array(6), ref = auditBuf;
+  s.set(G.s);
+  let t = G.simTime;
+  ring.clear();
+  for (let i = 0; i < n; i++) {
+    step(w, s, t, h); t += h;
+    ref[i * 3] = s[0]; ref[i * 3 + 1] = s[1]; ref[i * 3 + 2] = s[2];
+    ring.push(s, t, 0, 1, 0, 0, 0, 0, 0);
+  }
+  let worst = 0;
+  for (let i = 0; i < n; i++) {
+    if (ring.pop(s) < 0) break;
+    const d = Math.hypot(s[0] - ref[(n - 1 - i) * 3], s[1] - ref[(n - 1 - i) * 3 + 1], s[2] - ref[(n - 1 - i) * 3 + 2]);
+    if (d > worst) worst = d;
+  }
+  return worst;
+}
+const __game = {
+  ready: false, errors: ERRORS, PHYS, CFG, LEVELS, FRAMES, poses: FRAMES.map(f => f.name), frames: FRAMES,
+  info: { api: 'orbit-drift-1', integ: CFG.integ, dt: CFG.dt, steps: 0, gpu: '', features: [], dpr: 1,
+          size: [0, 0], bloom: CFG.bloom, grid: CFG.grid },
+  getStats, setFrame, set level(i) { loadLevel(i); }, get level() { return G.level + 1; },
+  get state() { return G.state; },
+  setLevel(i) { loadLevel(i - 1); return G.level + 1; },
+  retry() { retry(); return G.state; },
+  launch(vx, vy, vz) { launch(vx, vy, vz); return G.state; },
+  fastForward(n) { fastForward(n); return G.state; },
+  rewind(n) { rewindSteps(n); return G.state; },
+  setSpace(v) { keys.space = !!v; return G.state; },
+  camState() { return { yaw: cam.yaw, pitch: cam.pitch, dist: cam.dist, follow: cam.follow }; },
+  // setCam refreshes the matrices straight away: a test that sets the camera and then
+  // reads project() runs inside one CDP turn, with no frame in between.
+  setCam(yaw, pitch, dist) {
+    cam.yaw = yaw; cam.pitch = pitch; if (dist) cam.dist = dist; cam.follow = false;
+    updateCamera(0);
+    return camState();
+  },
+  resetCam,
+  project(x, y, z) {
+    const m = mVP;
+    const cx = m[0] * x + m[4] * y + m[8] * z + m[12];
+    const cy = m[1] * x + m[5] * y + m[9] * z + m[13];
+    const cz = m[2] * x + m[6] * y + m[10] * z + m[14];
+    const cw = m[3] * x + m[7] * y + m[11] * z + m[15];
+    return { x: (cx / cw * 0.5 + 0.5) * R.w, y: (1 - (cy / cw * 0.5 + 0.5)) * R.h, z: cz / cw, w: cw };
+  },
+  layers: G.layers,
+  get device() { return R.device; },
+  // WGSL probe used while developing: '' means the module compiled cleanly.
+  compileTest(code) {
+    return R.device.createShaderModule({ code }).getCompilationInfo().then(info =>
+      info.messages.filter(m => m.type !== 'info')
+        .map(m => m.type + ' ' + m.line + ':' + m.line_pos + ' ' + m.message).join(' | '));
+  },
+  hideOverlay() { H.over.classList.add('hidden'); return true; },
+  hud(on) { G.hudOn = !!on; document.querySelectorAll('.hud').forEach(el => el.classList.toggle('hidden', !G.hudOn)); return G.hudOn; },
+  pause(v) { G.paused = v !== false; return G.paused; },
+  frameTimes() { return { n: Math.min(frameLogN, 2048), avg: frameMsAvg() }; },
+  auditRewind,
+  forecastPoints() { return fcPts; },
+  aimPreview(vx, vy, vz) { scriptedV = [vx, vy, vz]; G.state = 'AIMING'; aim.active = true; return G.state; },
+  press(key) { window.dispatchEvent(new KeyboardEvent('keydown', { key })); return true; }
+};
+window.__game = __game;
+function camState() { return { yaw: cam.yaw, pitch: cam.pitch, dist: cam.dist, follow: cam.follow }; }
+
+/* ---------- 15. boot ---------- */
+(async function main() {
+  bindInput();
+  loadLevel(CFG.level - 1);
+  if (camParam.length >= 2 && camParam.every(Number.isFinite)) {
+    cam.yaw = camParam[0]; cam.pitch = camParam[1];
+    if (camParam.length > 2) cam.dist = camParam[2];
+    cam.follow = false;
+  }
+  const ok = await initGPU();
+  if (!ok) return;
+  __game.info.gpu = (R.device.adapterInfo ? (R.device.adapterInfo.description || R.device.adapterInfo.vendor) : '') || '';
+  __game.info.features = Array.from(R.device.features);
+  __game.info.dpr = R.w / Math.max(1, canvas.clientWidth);
+  __game.info.size = [R.w, R.h];
+  if (CFG.frame) {
+    const idx = FRAMES.findIndex(f => f.name === CFG.frame);
+    setFrame(idx < 0 ? (Number(CFG.frame) || 0) : idx);
+  }
+  if (Q.get('noinfo') === '1' || CFG.frame) H.over.classList.add('hidden');
+  __game.ready = true;
+  raf = requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>
+
+
+
+

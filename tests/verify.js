@@ -113,8 +113,9 @@ function staticChecks() {
     if (t.diag) console.log('  # ' + t.diag);
   });
   const failed = tests.filter(t => !t.ok).length;
-  console.log('# ' + (tests.length - failed) + '/' + tests.length + ' passed' +
-              (failed ? '  (' + failed + ' FAILED)' : '  (static stage - browser suite lands in WP1)'));
+  console.log('# ' + (tests.length - failed) + '/' + tests.length + ' passed  (static + physics A1-A9' +
+              (fs.existsSync(path.join(ROOT, 'tests', 'browser.js')) ? ' + browser B3-B12)' : ')') +
+              (failed ? '  ' + failed + ' FAILED' : ''));
   process.exitCode = failed ? 1 : 0;
 })().catch(e => {
   console.log('TAP version 13');
