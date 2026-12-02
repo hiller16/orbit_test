@@ -133,11 +133,16 @@ function bandStats(file, y0f, y1f, starLuma, x0f, x1f) {
 
 // Best horizontal shift (px) that lines two frames up, by sum of absolute differences over
 // a box. Used to check that the sky rotates at the rate the projection says it should.
-function bestShift(fileA, fileB, box, maxShift) {
+// starThresh (optional) binarises both crops to point sources first. The nebula under the
+// stars is a smooth wash whose own correlation (~0.03 SAD anywhere inside +-30 px) is the same
+// order as the star signal, and with raw luma it produced a shallow false minimum at 3 px while
+// the true 21 px shift stayed only 3 % lower. Thresholded to the dots, the minimum is decisive.
+function bestShift(fileA, fileB, box, maxShift, starThresh) {
   const a = decode(fileA), b = decode(fileB);
   const x0 = Math.floor(box[0] * a.w), x1 = Math.ceil(box[2] * a.w);
   const y0 = Math.floor(box[1] * a.h), y1 = Math.ceil(box[3] * a.h);
   const lum = (im, o) => (0.2126 * im.data[o] + 0.7152 * im.data[o + 1] + 0.0722 * im.data[o + 2]) / 255;
+  const f = starThresh === undefined ? (v) => v : (v) => (v >= starThresh ? 1 : 0);
   let best = null;
   for (let s = -maxShift; s <= maxShift; s++) {
     let acc = 0, n = 0;
@@ -145,7 +150,7 @@ function bestShift(fileA, fileB, box, maxShift) {
       const oA = (y * a.w + x) * a.ch;
       const xB = x + s;
       if (xB < 0 || xB >= a.w) { acc += 2; n++; continue; }
-      acc += Math.abs(lum(a, oA) - lum(b, (y * b.w + xB) * b.ch));
+      acc += Math.abs(f(lum(a, oA)) - f(lum(b, (y * b.w + xB) * b.ch)));
       n++;
     }
     const sad = acc / Math.max(1, n);
@@ -521,7 +526,7 @@ async function run(add, opts) {
     await sleep(320);
     await b.screenshot(path.join(OUT, 'sky-yaw.png'), 'png');
     const shift = bestShift(path.join(OUT, 'sky.png'), path.join(OUT, 'sky-yaw.png'),
-                            [0.25, 0.42, 0.75, 0.58], 70);
+                            [0.25, 0.42, 0.75, 0.58], 70, 0.4);   // match the dots, not the fog
     // A yaw orbit rotates the sky about the world vertical: at the image centre the motion is
     // pxPerRad·dYaw·cos(pitch), because only the component of that axis perpendicular to the
     // view direction displaces the centre.
@@ -544,6 +549,28 @@ async function run(add, opts) {
         low.mean > 0.005 && low.stars <= 2.2 * Math.max(60, high.stars),
         'steep look-down, stars/px below=' + (low.stars / low.n).toFixed(4) +
         ' above=' + (high.stars / high.n).toFixed(4) + ' (nadir is inside the lower band)');
+    // B24 the density must not depend on WHERE you look. The old fwidth(p.x) footprint
+    //     collapses wherever the view direction is close to a lattice axis: staring down +X/-X
+    //     the direction's x-component barely changes per pixel, fw -> 0 and the sky empties
+    //     (measured 87/122 bright px per Mpx centre against 5816/5920 down +/-Z). B21/B22/B23
+    //     all sit at yaw -0.55, a diagonal that hides exactly this, so sweep the four axes.
+    const dens = [];
+    for (const yaw of [0, Math.PI / 2, Math.PI, -Math.PI / 2]) {
+      await b.eval('__game.setCam(' + yaw.toFixed(6) + ', 0.05, 20)');
+      await sleep(260);
+      await b.screenshot(path.join(OUT, 'dir' + Math.round(yaw * 57.3) + '.png'), 'png');
+      const c = bandStats(path.join(OUT, 'dir' + Math.round(yaw * 57.3) + '.png'),
+                          0.4, 0.6, 0.45, 0.4, 0.6);          // central 20% x 20%
+      const e = bandStats(path.join(OUT, 'dir' + Math.round(yaw * 57.3) + '.png'),
+                          0.4, 0.6, 0.45, 0.0, 0.12);          // left edge strip
+      dens.push({ yaw, c: c.stars / (c.n / 1e6), e: e.stars / (e.n / 1e6) });
+    }
+    const cs = dens.map(d => d.c), cMin = Math.min(...cs), cMax = Math.max(...cs);
+    add('B24 star density is view-independent (no lattice-axis collapse)',
+        cMin >= 300 && cMax <= 2.2 * cMin,
+        'bright px per Mpx at the centre for yaw 0/90/180/-90: ' +
+        cs.map(v => v.toFixed(0)).join(' / ') + ' (max/min ' + (cMax / cMin).toFixed(2) +
+        '); left-edge ' + dens.map(d => d.e.toFixed(0)).join(' / ') + ' - the bug was 87 vs 5816');
     await b.eval('(__game.layers.grid = true, __game.layers.glow = true, __game.layers.bloom = true,' +
                  ' __game.layers.mini = true, __game.layers.trail = true, true)');
 

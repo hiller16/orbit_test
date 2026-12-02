@@ -688,9 +688,25 @@ SH.bg = SH.common + `
 fn starLayer(dir : vec3<f32>, scale : f32, thresh : f32, px : f32, gain : f32) -> vec3<f32> {
   let p = dir * scale;
   let cell = floor(p);
-  // One cell is 1/fw pixels wide, so a star that should cover px pixels has radius px*fw
-  // in cell units (inverting this turns the layer into a flat wash instead of dots).
-  let fw = max(fwidth(p.x), 1e-6);
+  // The star size has to follow the isotropic pixel footprint, not fwidth(p.x): looking along
+  // +/-X the direction vector's x-component only changes quadratically across the screen, so
+  // |d p.x| collapses towards zero and every star in that view shrinks out of existence -
+  // measured 87/122 bright px per Mpx in the image centre against 5816/5920 for +/-Z, and the
+  // same happens (milder) at +/-Z's edges, a 2.8x centre-to-side gap.
+  //
+  // |dpdx(p) x dpdy(p)| is the AREA one pixel covers in lattice units, so the linear lattice
+  // width of a pixel - the fw a dot of px pixels needs (radius px*fw) - is its SQUARE ROOT, a
+  // fourth root of dot(cr,cr). Taking only sqrt() yields the area itself (4x too small here,
+  // dots collapse to specks: 1568 bright sky px became 265).
+  //
+  // The derivatives cost nothing measurable (HEAD's fwidth(p.x) vs this: 6.62/6.53 vs 6.57/6.56 ms
+  // at 1920x1200, bg+grid 2.10 vs 2.05 ms - both inside noise), but the closed form is exact and
+  // needs no quad-uniform derivatives. For a rectilinear camera with axis c, dOmega = du dv cos^3,
+  // so the linear footprint of one pixel is sqrt(du dv) * cos^1.5(theta), and with u = x.aspect.t,
+  // v = y.t that square root is exactly cam.fwd.w (2 tan(fov/2) / H) - no aspect term, so window
+  // shape cannot change how big a star is (the same trap as the launch-force bug).
+  let cosA = max(dot(dir, cam.fwd.xyz), 1e-4);
+  let fw = max(scale * cam.fwd.w * cosA * sqrt(cosA), 1e-6);
   let rad2 = px * px * fw * fw * 0.5;
   var acc = vec3<f32>(0.0);
   for (var k = -1; k <= 1; k = k + 1) {
