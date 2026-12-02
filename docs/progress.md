@@ -136,7 +136,7 @@ node orbit\probes\phys3d.js       # 計畫期的 3D 守恆／成本／蟲洞探�
 - 規格優先序：**視覺品質 → 穩定幀節奏 → 小 bundle**；minified 目標 ≤ 120 KiB（硬上限 200 KiB）。
 - **計時型斷言要 best-of-N**：A8 的 0.2 ms 門檻離實測 0.16–0.18 ms 太近，單次量測會被 Windows
   排程雜訊偶爾推過去（真的紅過一次）。現在取 5 批的最小值、並在 diag 列出最差 batch；
-  新增這類測試時別用單次計數當門檻。
+  新增這類測試時別用單次計數當門檻（通則）。
 - AMD WGSL 兩個坑（沿自舊專案）：`pow()` 負底數回 NaN；**巢狀三元運算子**會讓整個 shader 解析失敗。
 - 驗證瀏覽器只有 Edge 157（Chromium 157 內核），無頭模式用 `--headless=new` 且不給 `--disable-gpu`。
 - 看圖額度：只讀寬度 ≤ 960 的 JPEG，同一張不重讀（`.clinerules/workflow.md` §1）。
