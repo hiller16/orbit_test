@@ -5,6 +5,7 @@
 //   node orbit/tools/shoot.js --size 1920x1200 --scale 0.5
 //   node orbit/tools/shoot.js --frames 0,2,4 --hud
 //   node orbit/tools/shoot.js --perf 6                   frame-time percentiles + heap growth
+//   node orbit/tools/shoot.js --passes 8                 per-pass GPU ms (submit-fence, plan C3)
 //
 // --scale keeps the JPEG small enough to read back into the model (see the workflow
 // rule about image budgets). Exit code is non-zero when the page reports any error.
@@ -20,7 +21,8 @@ const SCALE = Number(one('--scale', 0.75));
 const QUALITY = Number(one('--quality', 72));
 const OUT = one('--out', path.join(ROOT, '_shots'));
 const PERF_SEC = flag('--perf') ? Number(one('--perf', 6)) : 0;
-const budget = Number(one('--budget', 60 + PERF_SEC + (PERF_SEC ? 30 : 12)));
+const PASSES = flag('--passes') ? Number(one('--passes', 8)) : 0;
+const budget = Number(one('--budget', 60 + PERF_SEC + PASSES + (PERF_SEC ? 30 : 12)));
 const q = ['noinfo=1', 'dpr=1'];
 if (flag('--nolimit')) q.push('nolimit=1');
 if (one('--hide', '')) q.push('hide=' + one('--hide', ''));
@@ -79,6 +81,10 @@ const PERF_SCRIPT = `(function () {
         'spr: __game.getStats().spr, seg: __game.getStats().seg})'));
       summary.perf = perf;
       clearIntervalInPage(b);
+    }
+    if (PASSES) {
+      // returnByValue unwraps the resolved object, so no JSON round-trip is needed here.
+      summary.passes = await b.eval('__game.profilePasses(' + PASSES + ', ' + one('--copies', 8) + ')', 180000);
     }
     summary.errors = JSON.parse(await b.eval('JSON.stringify(__game.errors)'));
   } finally {

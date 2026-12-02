@@ -1,6 +1,7 @@
 # ORBIT DRIFT — 進度紀錄（orbit/）
 
-> 更新時間：2026-12-02（WP1–WP5 完成、WP6/WP7 進行中）。階段：**可玩、全綠（34/34），visual polish 第 2 輪待做**。
+> 更新時間：2026-12-02（WP1–WP5、WP7 完成；WP6 僅剩 minimap 備選；WP8 critic 第 2 輪完成）。
+> 階段：**可玩、全綠（34/34），C1/C2/C3 達標；剩 HUD 截圖覆核、三關平衡、README**。
 > 交付物將是單一自含的 `orbit/index.html`（WebGPU、全程序化、無引擎）。
 > 本專案與根目錄的 Kelp Cathedral 海底場景完全分離；根目錄唯一的改動是
 > `package.json` 的 `test` 指向 `orbit/tests/verify.js`（舊場景測試保留為 `npm run test:kelp`）。
@@ -36,8 +37,10 @@
   逆流用量計（規則寫在 `showResult()` 註解）；`1/2/3`、`R`、`←/→` 可用。
 - **WP6（部分）**：`?hide=grid,bg,glow,bloom,trail,forecast` 圖層 A/B；6 個 critic frames
   （`?frame=0..5`，每個自帶相機角度與腳本飛行）。**尚未做**：minimap（計畫 §2.7 備選）。
-- **WP7（部分）**：C1、C2 達標（見下）。**尚未做**：C3 per-pass GPU submit-fence 時間
-  （本機 WebGPU 無 timestamp-query，`__game.getStats().gpu` 目前回 0）。
+- **WP7 完成**：C1、C2、C3 全達標。C3 用 submit-fence（本機 WebGPU 無 timestamp-query）：
+  `__game.profilePasses(n, copies)` 量「pass 0..k」的前綴時間並相減，`shoot.js --passes 12 --copies 12`
+  可直接產出；量測期間 `profiling` 旗標讓 live 幀暫停 draw，否則雜訊大到前綴不單調。
+  數字與做法細節寫在 `orbit/docs/reports/perf.md`。
 - **WP8 critic 第 1 輪**：修掉「白色箭頭狀過曝塊」——glow pass 用 `(one, one)` 加色混合時
   `src.rgb` **不會**乘 alpha，per-instance alpha 只作用在 alpha 通道，上百顆光暈疊加就飽和。
   `fsSpr` 結尾改成 `out.rgb * alpha * cut` 後，所有 alpha 調參才真正生效；接著重調恒星日冕、
@@ -57,6 +60,7 @@
 | B10 過關 | 飛行 7.59 s、剩餘能量 87.3、★ 3 顆、面板數值齊全 | WON＋面板 |
 | C1 幀時間（1920×1200，關 vsync） | **avg 6.57 ms、p50 6.5、p99 7.3、p99.9 7.5、max 16.7**、0.1% low 59.9 fps | avg ≤ 11、p99 ≤ 20 |
 | C2 零配置 | 300 幀 `usedJSHeapSize` 增長 **0 MB** | ≤ 8 MB |
+| C3 per-pass GPU（1920×1200，submit-fence） | bg+grid 0.959／glow 0.074／bright 0.078／blurH 0.011／blurV 0.019／composite 0.122，**總和 1.262 ms** | 總和 ≤ 8 ms |
 | 體積 | raw **89.8 KiB** / minified **63.2 KiB** / gzip **22.3 KiB** | ≤ 200 KiB（目標 ≤ 120） |
 
 ## 3. 驗證指令
@@ -71,6 +75,7 @@ node tools\check.js orbit\index.html          # 語法＋自含＋raw/min/gzip
 node tools\mdcheck.js orbit\docs\plans\01-nbody-orbit.md orbit\docs\progress.md
 node orbit\tools\shoot.js --size 1280x800 --scale 0.6 --out _shots   # 6 張 critic frames
 node orbit\tools\shoot.js --size 1920x1200 --scale 0.5 --perf 6 --nolimit   # C1/C2
+node orbit\tools\shoot.js --size 1920x1200 --frames 1 --passes 12 --copies 12 --out _c3  # C3
 node orbit\tools\sheet.js --out _shots\sheet.jpg --cols 2 --w 900 _shots\0*.jpg   # 拼圖省額度
 node orbit\tools\dbg.js --args "?noinfo=1&frame=1" --eval "JSON.stringify(__game.getStats())"
 node orbit\probes\phys3d.js       # 計畫期的 3D 守恆／成本／蟲洞探針（可重跑）
@@ -91,16 +96,15 @@ node orbit\probes\phys3d.js       # 計畫期的 3D 守恆／成本／蟲洞探�
       改成把「整條預測線的進度」放進 `inst.b.w`（尾跡傳 −1 表示實線），
       `fract(progress * 26)` 讓虛線跨段連續，再以進度做漸層淡出與加粗（2.6 px）。
       截圖覆核：aim 幀現在看得到清楚的漸層虛線、rewind 幀的碎片消失。
-2. **HUD／結算截圖驗證**：目前 B10 只驗 DOM 數值，沒有驗過 HUD 的實際排版與對比。
-3. **C3 per-pass GPU 時間**：本機無 timestamp-query，改用 submit-fence 量各 pass
-   （計畫 `docs/reports/perf.md` 的做法），產出 `orbit/docs/reports/perf.md`。
-4. **minimap（計畫 §2.7 備選）**：同一 pass 用第二個 viewport 畫頂視縮影，幫玩家定位離面目標；
+2. **HUD／結算截圖驗證**：目前 B10 只驗 DOM 數值，沒有驗過 HUD 的實際排版與對比
+   （做法：`shoot.js --hud` 截圖後用 `tools/crop.js` 裁 HUD 區域，只讀 ≤480 寬的小圖）。
+3. **minimap（計畫 §2.7 備選）**：同一 pass 用第二個 viewport 畫頂視縮影，幫玩家定位離面目標；
    若加上，記得同步 B6 的非空白斷言。
-5. **平衡**：三關的 `time`/`vCap`/`maxSpeed`/★ 門檻尚未用實際遊玩迴圈校過
+4. **平衡**：三關的 `time`/`vCap`/`maxSpeed`/★ 門檻尚未用實際遊玩迴圈校過
    （`tests/physics.js` 的 solver 只證明「可達」，不代表手感好）。
-6. **殘留小瑕疵（第 3 輪再看）**：rewind 幀底部仍有一小簇淡線狀偽影（可能是目標光柱＋環
+5. **殘留小瑕疵（第 3 輪再看）**：rewind 幀底部仍有一小簇淡線狀偽影（可能是目標光柱＋環
    在逆流相機角度下的重疊），以及 horizon 下方大片黑暗（星雲太淡，考慮加一條地平線光帶）。
-7. **WP9 交付**：`orbit/README.md`（玩法、URL 參數、指令、體積與效能數字）＋更新本檔。
+6. **WP9 交付**：`orbit/README.md`（玩法、URL 參數、指令、體積與效能數字）＋更新本檔。
 
 ## 5. 接手必讀
 

@@ -1479,7 +1479,9 @@ function buildPostGroups() {
 }
 
 /* ---------- 10. draw: six render passes, no per-frame allocation ---------- */
+let profiling = false;              // profilePasses() takes over the GPU; skip the live frame
 function draw() {
+  if (profiling) return;
   const enc = R.device.createCommandEncoder();
   const hv = texViews(R.hdr), dv = texViews(R.depth);
   const q = R.device.queue;
@@ -1541,6 +1543,94 @@ function draw() {
     clearValue: { r: 0, g: 0, b: 0, a: 1 }, storeOp: 'store' }] });
   p.setPipeline(R.pl.comp); p.setBindGroup(0, R.bg.comp); p.draw(3); p.end();
   R.device.queue.submit([enc.finish()]);
+}
+
+/* ---------- 10b. per-pass GPU milliseconds (plan C3, submit-fence) ----------
+   This adapter exposes no timestamp-query, so the only way to price a single pass is to
+   submit it and wait for the GPU - and that wait itself costs a millisecond or two.
+   A bare submit-and-wait costs about 5 ms here, which is more than the whole frame, so a
+   pass priced on its own would read as pure overhead. Two tricks fix that: every
+   measurement repeats the work COPIES times inside one submit (amortising the wait), and
+   what gets subtracted is the *previous prefix* (passes 0..k minus passes 0..k-1), which
+   cancels the fence latency exactly because both sides pay it once. Reached only through
+   __game.profilePasses(); the live loop keeps its single submit per frame. */
+const PASS_NAMES = ['bg+grid', 'glow', 'bright', 'blurH', 'blurV', 'composite'];
+async function profilePasses(n, copies) {
+  const q = R.device.queue, acc = new Float64Array(7);   // [empty, prefix0..5]
+  const COPIES = Math.max(1, Math.round(copies || 8));
+  // Composite normally writes the swapchain image, which is only valid inside one rAF
+  // callback. Profiling spans many awaits, so it gets a scratch target of the same size.
+  const scratch = makeTex(R.w, R.h, R.format, GPUTextureUsage.RENDER_ATTACHMENT);
+  const profileView = scratch.createView();
+  const hv = texViews(R.hdr), dv = texViews(R.depth);
+  const emit = (enc, k) => {
+    let p;
+    if (k === 0) {
+      p = enc.beginRenderPass({
+        colorAttachments: [{ view: hv, clearValue: { r: 0, g: 0, b: 0, a: 1 }, loadOp: 'clear', storeOp: 'store' }],
+        depthStencilAttachment: { view: dv, depthClearValue: 1, depthLoadOp: 'clear', depthStoreOp: 'store' }
+      });
+      p.setPipeline(R.pl.bg); p.setBindGroup(0, R.bg.full); p.draw(3);
+      p.setPipeline(R.pl.grid); p.setBindGroup(0, R.bg.full);
+      p.setVertexBuffer(0, R.gridVB); p.setIndexBuffer(R.gridIB, 'uint16');
+      p.drawIndexed(R.gridCount);
+    } else if (k === 1) {
+      p = enc.beginRenderPass({
+        colorAttachments: [{ view: hv, loadOp: 'load', storeOp: 'store' }],
+        depthStencilAttachment: { view: dv, depthClearValue: 1, depthLoadOp: 'load', depthStoreOp: 'discard' }
+      });
+      if (sprN) { p.setPipeline(R.pl.spr); p.setBindGroup(0, R.bg.spr); p.draw(4, sprN); }
+      if (segN) { p.setPipeline(R.pl.seg); p.setBindGroup(0, R.bg.seg); p.draw(4, segN); }
+    } else if (k === 2) {
+      p = enc.beginRenderPass({ colorAttachments: [{ view: texViews(R.bloomA), loadOp: 'clear',
+        clearValue: { r: 0, g: 0, b: 0, a: 1 }, storeOp: 'store' }] });
+      p.setPipeline(R.pl.bright); p.setBindGroup(0, R.bg.bright); p.draw(3);
+    } else if (k === 3) {
+      p = enc.beginRenderPass({ colorAttachments: [{ view: texViews(R.bloomB), loadOp: 'clear',
+        clearValue: { r: 0, g: 0, b: 0, a: 1 }, storeOp: 'store' }] });
+      p.setPipeline(R.pl.blur); p.setBindGroup(0, R.bg.blurAB); p.draw(3);
+    } else if (k === 4) {
+      p = enc.beginRenderPass({ colorAttachments: [{ view: texViews(R.bloomA), loadOp: 'clear',
+        clearValue: { r: 0, g: 0, b: 0, a: 1 }, storeOp: 'store' }] });
+      p.setPipeline(R.pl.blur); p.setBindGroup(0, R.bg.blurBA); p.draw(3);
+    } else {
+      p = enc.beginRenderPass({ colorAttachments: [{ view: profileView, loadOp: 'clear',
+        clearValue: { r: 0, g: 0, b: 0, a: 1 }, storeOp: 'store' }] });
+      p.setPipeline(R.pl.comp); p.setBindGroup(0, R.bg.comp); p.draw(3);
+    }
+    p.end();
+  };
+  const timed = async (slot, upto) => {              // upto < 0 submits nothing at all
+    const enc = R.device.createCommandEncoder();
+    const reps = upto < 0 ? 1 : COPIES;
+    for (let c = 0; c < reps; c++) for (let k = 0; k <= upto; k++) emit(enc, k);
+    q.submit([enc.finish()]);
+    const t0 = performance.now();
+    await q.onSubmittedWorkDone();
+    acc[slot] += performance.now() - t0;
+  };
+  draw();                                            // valid content in every target first
+  await q.onSubmittedWorkDone();
+  profiling = true;                                  // nothing else may touch the GPU now
+  for (let i = 0; i < n; i++) {
+    await timed(0, -1);
+    for (let k = 0; k < 6; k++) await timed(k + 1, k);
+  }
+  profiling = false;
+  scratch.destroy();
+  const fence = acc[0] / n;
+  const r = { names: PASS_NAMES, iterations: n, copies: COPIES, ms: [], prefix: [], sum: 0,
+              fenceMs: +fence.toFixed(3), size: [R.w, R.h] };
+  const uptoMs = (slot) => (acc[slot] / n - fence) / COPIES;
+  for (let k = 0; k < 6; k++) {
+    const upto = uptoMs(k + 1);                      // passes 0..k, per single frame
+    const prev = k ? uptoMs(k) : 0;
+    r.prefix.push(+upto.toFixed(3));
+    const v = Math.max(0, upto - prev);
+    r.ms.push(+v.toFixed(3)); r.sum += v;
+  }
+  r.sum = +r.sum.toFixed(3);
+  return r;
 }
 
 /* ---------- 11. HUD ---------- */
@@ -1861,6 +1951,7 @@ const __game = {
     return true;
   },
   heapGrowthMB() { return heapMB() - heapAtStart; },
+  profilePasses,
   auditRewind,
   forecastPoints() { return fcPts; },
   aimPreview(vx, vy, vz) { scriptedV = [vx, vy, vz]; G.state = 'AIMING'; aim.active = true; return G.state; },
