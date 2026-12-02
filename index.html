@@ -29,13 +29,13 @@
   #tele { left: 14px; bottom: 14px; min-width: 250px; }
   #tele td { padding: 0 6px 0 0; }
   #tele td.n { text-align: right; color: #eafcff; font-variant-numeric: tabular-nums; }
-  #bar { left: 50%; transform: translateX(-50%); bottom: 18px; width: 460px; }
+  #bar { left: 50%; transform: translateX(-50%); bottom: 18px; width: 400px; }
   #bar .track { height: 12px; border: 1px solid var(--edge); background: rgba(3, 8, 18, 0.75); position: relative; overflow: hidden; }
   #bar .fill { position: absolute; inset: 0 auto 0 0; width: 100%;
     background: linear-gradient(90deg, rgba(53,242,255,.85), rgba(255,43,214,.85)); box-shadow: 0 0 14px rgba(53,242,255,.5); }
   #bar.rev .fill { background: linear-gradient(90deg, rgba(255,194,74,.95), rgba(53,242,255,.9)); }
   #bar .lab { display: flex; justify-content: space-between; font-size: 10px; color: #8fb6c8; }
-  #msg { left: 50%; transform: translateX(-50%); bottom: 64px; color: var(--amber);
+  #msg { left: 50%; transform: translateX(-50%); bottom: 104px; color: var(--amber);
     text-shadow: 0 0 12px rgba(255,194,74,.5); letter-spacing: .08em; white-space: nowrap; }
   #btns { right: 14px; bottom: 14px; display: flex; gap: 8px; pointer-events: auto; }
   button {
@@ -152,10 +152,11 @@ const CFG = {
   dt: 1 / Math.max(60, Math.min(960, num('dt', 240))),   // fixed physics step
   frames: Math.max(30, Math.min(600, num('frames', 150))), // forecast length in display frames
   fov: num('fov', 50) * Math.PI / 180,
-  dist: num('dist', 26), grid: Math.max(16, Math.min(192, num('grid', 96))),
+  dist: num('dist', 19), grid: Math.max(16, Math.min(192, num('grid', 96))),
   bloom: Math.max(0.125, Math.min(1, num('bloom', 0.5))),
   seed: num('seed', 1), dpr: num('dpr', 1),
   hud: Q.get('hud') !== '0', noinfo: Q.get('noinfo') === '1', perf: Q.get('perf') === '1',
+  hide: (Q.get('hide') || '').split(',').filter(s => s),
   frame: Q.get('frame') || '', maxSpeed: num('vmax', 4.6), gain: num('gain', 0.021),
   energy: num('energy', 100), rewindGain: num('rewindGain', 1.6)
 };
@@ -490,7 +491,15 @@ const PHYS = (function () {
 /*__PHYSICS_END*/
 
 /* ---------- 4. instance budgets (allocated once; nothing grows at runtime) ---------- */
-const MAX_SPRITE = 320, MAX_SEG = 2400;
+const MAX_SPRITE = 640, MAX_SEG = 2400;
+// Gravity plane: half-extent in world units and how deep one unit of potential sinks it.
+const GRID_HALF = 16, GRID_DEPTH = 1.0;
+// Shared well profile: the same three constants drive the vertex displacement in WGSL
+// and the CPU-side gridHeight() used for the probe's contact shadow, so the shadow
+// always sits on the visible sheet instead of floating above a different surface.
+// WELL_B controls how wide the funnel is: 0.12 keeps a visible dip roughly three
+// grid squares around each mass instead of a narrow pinprick.
+const WELL_K = 2.4, WELL_A = 0.50, WELL_B = 0.12;
 const SPRITE_STRIDE = 12, SEG_STRIDE = 12;      // floats per instance (vec4 x 3)
 
 /* ---------- 3. levels (data-driven; WP1 makes L1 playable, L2/L3 data ready) ---------- */
@@ -634,20 +643,23 @@ fn starLayer(dir : vec3<f32>, scale : f32, thresh : f32, sharp : f32) -> vec3<f3
   let ang = atan2(dir.z, dir.x);
   let neb = fbm(vec2<f32>(ang * 1.9, dir.y * 3.1) + 0.35);
   let neb2 = fbm(vec2<f32>(ang * 4.3 - 2.2, dir.y * 6.7));
-  var col = vec3<f32>(0.010, 0.020, 0.048);
-  col += mix(vec3<f32>(0.02, 0.10, 0.22), vec3<f32>(0.17, 0.02, 0.17), neb) * pow(neb, 1.6) * 0.9;
-  col += vec3<f32>(0.03, 0.11, 0.13) * pow(neb2, 2.4) * 0.7;
-  col += starLayer(dir, 26.0, 0.972, 24.0) * 0.95;
-  col += starLayer(dir, 52.0, 0.980, 30.0) * 0.55;
-  col += starLayer(dir, 104.0, 0.986, 38.0) * 0.30;
+  var col = vec3<f32>(0.0035, 0.0075, 0.019);
+  // Tight, low clouds: deep space has to stay dark so the neon reads as neon.
+  let n1 = pow(max(neb - 0.44, 0.0) * 1.78, 1.35);
+  col += mix(vec3<f32>(0.02, 0.11, 0.22), vec3<f32>(0.22, 0.03, 0.17), neb) * n1 * 0.60;
+  let n2 = pow(max(neb2 - 0.52, 0.0) * 2.08, 1.55);
+  col += vec3<f32>(0.02, 0.12, 0.14) * n2 * 0.32;
+  col += starLayer(dir, 26.0, 0.977, 26.0) * 0.70;
+  col += starLayer(dir, 52.0, 0.983, 32.0) * 0.42;
+  col += starLayer(dir, 104.0, 0.988, 40.0) * 0.22;
   var pot = 0.0;
   for (var i = 0; i < 4; i = i + 1) {
     let s = field.well[i];
     if (s.w <= 0.0) { continue; }
     let dd = dir - normalize(s.xyz - cam.eye.xyz);
-    pot += s.w * 0.02 / (0.05 + dot(dd, dd) * 4.0);
+    pot += s.w * 0.02 / (0.30 + dot(dd, dd) * 26.0);
   }
-  col += vec3<f32>(0.09, 0.42, 0.60) * pot;
+  col += vec3<f32>(0.06, 0.34, 0.50) * pot;
   return vec4<f32>(col, 1.0);
 }
 `;
@@ -665,8 +677,10 @@ fn wellHeight(x : f32, z : f32) -> vec2<f32> {
     let dx = x - s.x; let dz = z - s.z;
     let d2 = dx * dx + dz * dz;
     let d = sqrt(d2 + 0.05);
-    h += s.w / (0.55 + d2 * 0.30);
-    pot += s.w / (0.35 + d);
+    // Wide, shallow dimple: a 1/r field rendered literally is a hair-thin spike that
+    // the star sprite hides completely, so the core is softened.
+    h += s.w * ${WELL_K} / (${WELL_A} + d2 * ${WELL_B});
+    pot += s.w / (0.30 + d);
   }
   return vec2<f32>(h, pot);
 }
@@ -686,18 +700,23 @@ fn wellHeight(x : f32, z : f32) -> vec2<f32> {
   let f = abs(fract(in.wpos.xz / gs) - 0.5) * gs;
   let dmin = min(f.x, f.y);
   let aa = max(fwidth(dmin) * 1.15, 0.0016);
-  let line = 1.0 - smoothstep(0.0, aa + 0.014, dmin);
-  let eq = in.pot * field.pars2.x;
+  let line = 1.0 - smoothstep(0.0, aa + 0.008, dmin);
+  // Equipotentials are evenly spaced in log(potential), which is what makes the rings
+  // around a 1/r field readable instead of a dense mush near the mass.
+  let eq = (log2(max(in.pot, 0.05)) + 1.2) * field.pars2.x;
   let eaw = max(fwidth(eq) * 1.35, 0.0025);
   let eqline = 1.0 - smoothstep(0.0, eaw, abs(fract(eq) - 0.5));
   let dist = length(in.wpos - cam.eye.xyz);
   let fade = 1.0 - smoothstep(field.pars2.y, field.pars2.z, dist);
-  let glow = clamp(-in.wpos.y * 0.12 + 0.35, 0.0, 1.6);
-  var col = vec3<f32>(0.05, 0.55, 0.78) * line * (0.30 + 0.95 * glow);
-  col += vec3<f32>(1.00, 0.16, 0.72) * eqline * (0.30 + 0.85 * glow);
-  col += vec3<f32>(0.015, 0.05, 0.10) * (1.0 - line) * 0.40;
-  let alpha = clamp((line * 0.95 + eqline * 0.80) * fade, 0.0, 1.0);
-  return vec4<f32>(col * fade, alpha);
+  // Also fade the plane out before its rectangular border, so it reads as an
+  // infinite field rather than a floating tile.
+  let edge = 1.0 - smoothstep(field.pars2.w * 0.60, field.pars2.w, length(in.wpos.xz));
+  let glow = clamp(-in.wpos.y * 0.22 + 0.30, 0.0, 1.8);
+  var col = vec3<f32>(0.05, 0.55, 0.78) * line * (0.28 + 1.25 * glow);
+  col += vec3<f32>(1.00, 0.16, 0.72) * eqline * (0.16 + 0.70 * glow);
+  col += vec3<f32>(0.010, 0.032, 0.062) * (1.0 - line) * (0.25 + 0.6 * glow);
+  let alpha = clamp((line * 0.95 + eqline * 0.70) * fade * edge, 0.0, 1.0);
+  return vec4<f32>(col * fade * edge, alpha);
 }
 `;
 
@@ -743,43 +762,50 @@ fn sphereShade(uv : vec2<f32>, r0 : f32) -> vec4<f32> {
   if (kind == 0) {                                  // star: core plus corona
     let sh = sphereShade(uv, 0.42);
     let core = step(r, 0.40);
-    let corona = exp(-r * 3.1) * 0.80 + exp(-r * 9.0) * 0.75;
-    let c = col * (0.55 + 1.45 * sh.x) + vec3<f32>(1.0, 0.86, 0.55) * pow(sh.y, 1.4) * 0.9;
-    out = vec4<f32>(c * (core * 2.4 + corona), alpha * (core + corona));
+    let corona = exp(-r * 4.6) * 0.45 + exp(-r * 11.0) * 0.55;
+    let c = col * (0.40 + 1.10 * sh.x) + vec3<f32>(1.0, 0.86, 0.55) * pow(sh.y, 1.4) * 0.60;
+    out = vec4<f32>(c * (core * 1.35 + corona), alpha * (core + corona));
   } else if (kind == 1) {                           // soft halo
-    let g = exp(-r * 2.6) * (0.75 + 0.25 * sin(t * 2.1));
-    out = vec4<f32>(col * g * 1.5, alpha * g);
+    let g = exp(-r * 3.4) * (0.75 + 0.25 * sin(t * 2.1));
+    out = vec4<f32>(col * g * 1.15, alpha * g);
   } else if (kind == 2) {                           // black hole: shadow plus photon ring
     let ring = exp(-pow((r - 0.34) * 9.0, 2.0));
     let disc = 1.0 - step(r, 0.30);
-    out = vec4<f32>(col * ring * 2.4, alpha * (ring * 0.9 + disc * 0.85));
-  } else if (kind == 3) {                           // asteroid
+    out = vec4<f32>(col * ring * 2.2, alpha * (ring * 0.9 + disc * 0.55));
+  } else if (kind == 3) {                           // asteroid: lit rock with a neon rim
     let sh = sphereShade(uv, 0.40);
-    let edge = smoothstep(0.40, 0.33, r);
-    out = vec4<f32>(col * (0.18 + 0.95 * sh.x) * edge
-                    + vec3<f32>(0.18, 0.66, 0.85) * pow(sh.y, 3.0) * 0.55, alpha * edge);
+    let edge = smoothstep(0.40, 0.35, r);
+    let spec = pow(max(sh.x - 0.70, 0.0), 3.0) * 1.1;
+    out = vec4<f32>(col * (0.32 + 0.95 * sh.x) * edge
+                    + vec3<f32>(0.40, 0.80, 1.00) * spec, alpha * edge);
   } else if (kind == 4) {                           // portal mouth: ring plus swirl
     let a = atan2(uv.y, uv.x);
     let swirl = fbm(vec2<f32>(r * 3.2 - t * 0.55, a * 1.7 + t * 0.9));
-    let ring = exp(-pow((r - 0.44) * 7.5, 2.0));
-    let inner = smoothstep(0.46, 0.05, r) * (0.30 + 0.95 * swirl);
-    out = vec4<f32>(col * (ring * 2.2 + inner * 1.15), alpha * (ring + inner));
+    let ring = exp(-pow((r - 0.44) * 8.5, 2.0));
+    let inner = smoothstep(0.46, 0.05, r) * (0.25 + 0.85 * swirl);
+    out = vec4<f32>(col * (ring * 1.7 + inner * 0.85), alpha * (ring + inner));
   } else if (kind == 5) {                           // goal ring station
-    let ring = exp(-pow((r - 0.40) * 11.0, 2.0)) + exp(-pow((r - 0.30) * 16.0, 2.0)) * 0.5;
+    let ring = exp(-pow((r - 0.40) * 13.0, 2.0)) + exp(-pow((r - 0.30) * 18.0, 2.0)) * 0.45;
     let pulse = 0.75 + 0.35 * sin(t * 2.6);
-    out = vec4<f32>(col * ring * pulse * 1.9, alpha * ring);
+    out = vec4<f32>(col * ring * pulse * 1.5, alpha * ring);
   } else if (kind == 6) {                           // probe
-    let core = exp(-r * 9.0);
-    let halo = exp(-r * 3.0) * 0.55;
-    out = vec4<f32>(mix(col, vec3<f32>(1.0), 0.55) * core * 3.0 + col * halo, alpha * (core + halo));
+    let core = exp(-r * 10.0);
+    let halo = exp(-r * 3.4) * 0.40;
+    out = vec4<f32>(mix(col, vec3<f32>(1.0), 0.55) * core * 2.2 + col * halo, alpha * (core + halo));
   } else if (kind == 7) {                           // shock wave
-    let ring = exp(-pow((r - 0.55) * 6.0, 2.0));
-    out = vec4<f32>(col * ring * 2.0, alpha * ring);
+    let ring = exp(-pow((r - 0.55) * 7.0, 2.0));
+    out = vec4<f32>(col * ring * 1.5, alpha * ring);
   } else {                                          // kind 8: depth-cue shadow dot
-    let g = exp(-r * r * 9.0);
-    out = vec4<f32>(col * g * 0.5, alpha * g * 0.5);
+    let g = exp(-r * r * 10.0);
+    out = vec4<f32>(col * g * 0.45, alpha * g * 0.45);
   }
-  return out;
+  // Additive quads have no radial cutoff of their own, so without this the square
+  // border of every billboard shows up as a faint box in the dark.
+  let cut = 1.0 - smoothstep(0.80, 1.0, r);
+  // The glow pass blends with (one, one): the destination is increased by src.rgb as it
+  // is, so the per-instance alpha has to be folded into rgb or it only dims the alpha
+  // channel and hundreds of stacked halos saturate to white.
+  return vec4<f32>(out.rgb * alpha * cut, out.a * cut);
 }
 `;
 
@@ -812,10 +838,10 @@ struct SVSOut { @builtin(position) pos : vec4<f32>, @location(0) p : vec4<f32>,
 @fragment fn fsSeg(in : SVSOut) -> @location(0) vec4<f32> {
   var a = in.color.a;
   if (in.p.y > 0.5) {                                  // dashed forecast, fading out
-    let across = abs(fract(in.p.x * 30.0) * 2.0 - 1.0);
-    a *= smoothstep(0.30, 0.62, across) * (1.0 - 0.75 * in.p.x);
+    let across = abs(fract(in.p.x * 46.0) * 2.0 - 1.0);
+    a *= smoothstep(0.30, 0.62, across) * (1.0 - 0.70 * in.p.x);
   }
-  return vec4<f32>(in.color.rgb * a * 1.7, a);
+  return vec4<f32>(in.color.rgb * a * 1.25, a);
 }
 `;
 
@@ -968,7 +994,7 @@ async function initGPU() {
   R.bufSeg = R.device.createBuffer({ size: MAX_SEG * 48, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
 
   // gravity-grid mesh over [-12,12]^2 with the world height added in the vertex shader
-  const N = CFG.grid, S = 12, verts = new Float32Array((N + 1) * (N + 1) * 2);
+  const N = CFG.grid, S = GRID_HALF, verts = new Float32Array((N + 1) * (N + 1) * 2);
   for (let j = 0; j <= N; j++) for (let i = 0; i <= N; i++) {
     const o = (j * (N + 1) + i) * 2;
     verts[o] = -S + (2 * S * i) / N; verts[o + 1] = -S + (2 * S * j) / N;
@@ -1046,9 +1072,42 @@ const G = {
   elev: 0, drain: 1, movingSrc: false,
   layers: { grid: true, bg: true, glow: true, bloom: true, trail: true, forecast: true }
 };
+for (const h of CFG.hide) if (h in G.layers) G.layers[h] = false;
 const ring = PHYS.makeRing(4096);
 const trail = { cap: 2048, mask: 2047, head: 0, count: 0, p: new Float32Array(2048 * 3), brk: new Uint8Array(2048) };
 const fxA = { cap: 24, n: 0, d: new Float32Array(24 * 6) };        // x y z age r g b (6 stride w/ pad)
+// Exhaust particles: one preallocated ring, stride 8 = x y z vx vy vz life seed.
+const PSTRIDE = 8, PCAP = 256, PMASK = PCAP - 1;
+const parts = { head: 0, p: new Float32Array(PCAP * PSTRIDE), alive: 0 };
+let prn = 12345;
+function rnd01() { prn = (prn * 1103515245 + 12345) & 0x7fffffff; return prn / 0x7fffffff; }
+function spawnParticle() {
+  const o = parts.head * PSTRIDE, p = parts.p;
+  p[o] = G.s[0]; p[o + 1] = G.s[1]; p[o + 2] = G.s[2];
+  p[o + 3] = -G.s[3] * 0.10 + (rnd01() - 0.5) * 0.42;
+  p[o + 4] = -G.s[4] * 0.10 + (rnd01() - 0.5) * 0.42;
+  p[o + 5] = -G.s[5] * 0.10 + (rnd01() - 0.5) * 0.42;
+  p[o + 6] = 0.55 + rnd01() * 0.45;             // life (s)
+  p[o + 7] = rnd01();
+  parts.head = (parts.head + 1) & PMASK;
+}
+function updateParticles(dt) {
+  if (G.state === 'REWIND') {                    // history owns the screen while rewinding
+    if (parts.alive) { parts.p.fill(0); parts.alive = 0; }
+    return;
+  }
+  let alive = 0;
+  const p = parts.p;
+  for (let i = 0; i < PCAP; i++) {
+    const o = i * PSTRIDE;
+    if (p[o + 6] <= 0) continue;
+    p[o + 6] -= dt;
+    p[o] += p[o + 3] * dt; p[o + 1] += p[o + 4] * dt; p[o + 2] += p[o + 5] * dt;
+    p[o + 3] *= 0.985; p[o + 4] *= 0.985; p[o + 5] *= 0.985;
+    alive++;
+  }
+  parts.alive = alive;
+}
 const fcPts = new Float32Array(CFG.frames * 3);
 const fcState = new Float64Array(6);
 const evOut = new Float64Array(3);
@@ -1149,6 +1208,7 @@ function fastForward(steps) {
     const ev = PHYS.stepWithEvents(G.world, G.s, G.simTime, h, CFG.integ, evOut);
     G.simTime += h; G.flightTime += h;
     G.fuel = Math.max(0, G.fuel - G.drain * h);
+    if ((i & 1) === 0) spawnParticle();          // critic frames show the same exhaust
     const brk = ev === PHYS.EV_PORTAL ? 1 : 0;
     if (ev === PHYS.EV_PORTAL) { G.jumps = evOut[0]; addBurst(G.s[0], G.s[1], G.s[2], 0.55, 0.25, 1.0); }
     addTrailPoint(G.s[0], G.s[1], G.s[2], brk);
@@ -1183,6 +1243,7 @@ function stepPhysics(dt) {
   for (let i = 0; i < steps; i++) {
     const ev = PHYS.stepWithEvents(G.world, G.s, G.simTime, h, CFG.integ, evOut);
     G.simTime += h; G.flightTime += h; G.fuel -= G.drain * h;
+    if ((i & 1) === 0) spawnParticle();          // 120 particles per second of flight
     const brk = ev === PHYS.EV_PORTAL ? 1 : 0;
     if (ev === PHYS.EV_PORTAL) { G.jumps = evOut[0]; addBurst(G.s[0], G.s[1], G.s[2], 0.55, 0.25, 1.0); }
     addTrailPoint(G.s[0], G.s[1], G.s[2], brk);
@@ -1246,6 +1307,8 @@ function updateCamera(dt) {
   camData[44] = cam.nx; camData[45] = cam.ny; camData[46] = cam.nz;
   camData[47] = (2 * Math.tan(CFG.fov * 0.5)) / Math.max(1, R.h);
 }
+// Must stay identical to wellHeight() in the grid shader: the probe's shadow dot is
+// the main depth cue, so it has to sit exactly on the drawn surface.
 function gridHeight(x, z) {
   let h = 0;
   for (let i = 0; i < G.world.bodies.length; i++) {
@@ -1253,9 +1316,9 @@ function gridHeight(x, z) {
     if (b.m <= 0) continue;
     PHYS.bodyPos(b, G.simTime, tmpV);
     const dx = x - tmpV[0], dz = z - tmpV[2], d2 = dx * dx + dz * dz;
-    h += b.m / (0.55 + d2 * 0.30);
+    h += b.m * WELL_K / (WELL_A + d2 * WELL_B);
   }
-  return -h * 0.9;
+  return -h * GRID_DEPTH;
 }
 function updateFieldUniform() {
   let n = 0;
@@ -1267,8 +1330,10 @@ function updateFieldUniform() {
     fieldData[n * 4 + 3] = b.m; n++;
   }
   for (; n < 4; n++) { fieldData[n * 4] = 0; fieldData[n * 4 + 1] = 0; fieldData[n * 4 + 2] = 0; fieldData[n * 4 + 3] = 0; }
-  fieldData[16] = 0; fieldData[17] = 0.9; fieldData[18] = 1.0; fieldData[19] = 0;
-  fieldData[20] = 1.15; fieldData[21] = 16; fieldData[22] = 46; fieldData[23] = 0;
+  // pars: unused, well depth, grid line spacing, unused
+  fieldData[16] = 0; fieldData[17] = GRID_DEPTH; fieldData[18] = 1.0; fieldData[19] = 0;
+  // pars2: contour spacing, camera fade in/out, plane half-extent (edge fade)
+  fieldData[20] = 1.5; fieldData[21] = 26; fieldData[22] = 64; fieldData[23] = GRID_HALF;
 }
 function pushSpr(x, y, z, size, r, g, b, kind, alpha, phase) {
   if (sprN >= MAX_SPRITE) return;
@@ -1286,6 +1351,7 @@ function pushSeg(ax, ay, az, bx, by, bz, wpx, r, g, b, alpha, dash) {
   segData[o + 8] = r; segData[o + 9] = g; segData[o + 10] = b; segData[o + 11] = alpha;
   segN++;
 }
+const PORTAL_C = [[0.35, 0.95, 1.0], [1.0, 0.30, 0.85]];   // entry cyan, exit magenta
 function buildInstances() {
   sprN = 0; segN = 0;
   if (!G.layers.glow) return;
@@ -1293,28 +1359,56 @@ function buildInstances() {
   for (let i = 0; i < bodies.length; i++) {
     const b = bodies[i];
     PHYS.bodyPos(b, G.simTime, tmpV);
-    if (b.kind === 2) pushSpr(tmpV[0], tmpV[1], tmpV[2], b.r * 3.4, 0.62, 0.34, 1.0, 2, 1.0, timeS);
-    else if (b.kind === 3) pushSpr(tmpV[0], tmpV[1], tmpV[2], b.r * 2.7, 0.55, 0.63, 0.74, 3, 0.95, timeS);
+    if (b.kind === 2) {
+      pushSpr(tmpV[0], tmpV[1], tmpV[2], b.r * 3.1, 0.62, 0.34, 1.0, 2, 1.0, timeS);
+      pushSpr(tmpV[0], tmpV[1], tmpV[2], b.r * 5.0, 0.40, 0.20, 0.95, 1, 0.16, timeS);
+    }
+    else if (b.kind === 3) pushSpr(tmpV[0], tmpV[1], tmpV[2], b.r * 2.05, 0.48, 0.56, 0.68, 3, 0.85, timeS);
     else {
-      pushSpr(tmpV[0], tmpV[1], tmpV[2], b.r * 3.6, 1.0, 0.70, 0.30, 0, 1.0, timeS);
-      pushSpr(tmpV[0], tmpV[1], tmpV[2], b.r * 5.0, 0.45, 0.28, 0.10, 1, 0.22, timeS);
+      pushSpr(tmpV[0], tmpV[1], tmpV[2], b.r * 2.5, 1.0, 0.80, 0.55, 0, 1.0, timeS);
+      pushSpr(tmpV[0], tmpV[1], tmpV[2], b.r * 3.4, 0.40, 0.22, 0.85, 1, 0.15, timeS);
     }
   }
   for (let i = 0; i < G.world.repellers.length; i++) {
     const q = G.world.repellers[i];
-    pushSpr(q.x, q.y, q.z, q.R * 1.15, 0.20, 1.0, 0.62, 1, 0.30 + 0.10 * Math.sin(timeS * 1.7 + i), timeS);
+    const pulse = 0.13 + 0.05 * Math.sin(timeS * 1.7 + i);
+    // kind 5 peaks at 0.40 of the quad, so a quad of R/0.40 draws the ring exactly at
+    // the radius where the repulsion window closes - the visual matches the physics.
+    pushSpr(q.x, q.y, q.z, q.R * 2.5, 0.20, 1.0, 0.62, 1, pulse, timeS);
+    pushSpr(q.x, q.y, q.z, q.R * 2.5, 0.25, 1.0, 0.70, 5, 0.30 + 0.08 * Math.sin(timeS * 1.7 + i), timeS);
   }
   for (let i = 0; i < G.world.portals.length; i++) {
     const p = G.world.portals[i];
-    if (i === 0) pushSpr(p.x, p.y, p.z, p.w * 1.7, 0.35, 0.95, 1.0, 4, 1.0, timeS);
-    else pushSpr(p.x, p.y, p.z, p.w * 1.7, 1.0, 0.30, 0.85, 4, 1.0, timeS);
+    const c = PORTAL_C[i & 1];                     // module constant: no per-frame array
+    // kind 4 peaks at 0.44 of the quad: a quad of w/0.44 puts the mouth on the gate radius
+    pushSpr(p.x, p.y, p.z, p.w * 2.27, c[0], c[1], c[2], 4, 1.0, timeS);
+    pushSpr(p.x, p.y, p.z, p.w * 2.27, c[0], c[1], c[2], 1, 0.12, timeS);
+    // a short stub along the exit normal, so the required launch direction is legible
+    pushSeg(p.x, p.y, p.z, p.x + p.nx * 1.1, p.y + p.ny * 1.1, p.z + p.nz * 1.1,
+            1.6, c[0], c[1], c[2], 0.55, 0);
   }
   const g = G.goal;
-  pushSpr(g.x, g.y, g.z, g.r * 2.6, 0.35, 1.0, 0.72, 5, 1.0, timeS);
+  pushSpr(g.x, g.y, g.z, g.r * 2.5, 0.35, 1.0, 0.72, 5, 1.0, timeS);
+  pushSpr(g.x, g.y, g.z, g.r * 2.5, 0.20, 0.95, 0.60, 1, 0.09, timeS);
+  // vertical light pillar: keeps the docking ring findable from any camera angle
+  pushSeg(g.x, g.y - 2.6, g.z, g.x, g.y + 2.6, g.z, 1.8, 0.30, 1.0, 0.70, 0.22, 0);
   // probe, its halo and the depth-cue shadow on the warped grid
-  pushSpr(G.s[0], G.s[1], G.s[2], 0.62, 0.35, 0.95, 1.0, 6, 1.0, timeS);
-  pushSpr(G.s[0], G.s[1], G.s[2], 1.5, 0.20, 0.55, 1.0, 1, 0.30, timeS);
-  pushSpr(G.s[0], gridHeight(G.s[0], G.s[2]), G.s[2], 1.1, 0.05, 0.35, 0.55, 8, 0.75, timeS);
+  pushSpr(G.s[0], G.s[1], G.s[2], 0.58, 0.35, 0.95, 1.0, 6, 1.0, timeS);
+  pushSpr(G.s[0], G.s[1], G.s[2], 1.15, 0.20, 0.55, 1.0, 1, 0.22, timeS);
+  pushSpr(G.s[0], gridHeight(G.s[0], G.s[2]), G.s[2], 1.0, 0.05, 0.42, 0.62, 8, 0.85, timeS);
+  // exhaust particles: fresh ones burn magenta and cool to cyan as they drift
+  if (parts.alive) {
+    const pp = parts.p;
+    for (let i = 0; i < PCAP; i++) {
+      const o = i * PSTRIDE, life = pp[o + 6];
+      if (life <= 0) continue;
+      const age = 1 - life;
+      // Additive halos stack: ~120 overlapping quads saturate to white if each is even
+      // moderately bright, so the exhaust is deliberately faint per particle.
+      pushSpr(pp[o], pp[o + 1], pp[o + 2], 0.10 + 0.26 * age,
+              lerp(0.28, 1.0, life), lerp(0.95, 0.22, life), 1.0, 1, life * life * 0.30, timeS);
+    }
+  }
   for (let i = 0; i < fxA.n; i++) {
     const o = i * 6, age = fxA.d[o + 3];
     pushSpr(fxA.d[o], fxA.d[o + 1], fxA.d[o + 2], 0.6 + age * 9, fxA.d[o + 4], fxA.d[o + 5], 0.9, 7, Math.max(0, 1 - age), timeS);
@@ -1327,17 +1421,24 @@ function buildInstances() {
       fxA.n--;
     }
   }
-  // probe trail (magenta near the probe, cyan behind it)
+  // Probe trail. The ring records at 240 Hz, so drawing every sample would stack
+  // ~2000 overlapping additive quads: decimate to ~300 segments instead, which also
+  // stops the recent trail from saturating to white.
   if (G.layers.trail) {
     const n = trail.count;
-    for (let i = 0; i + 1 < n; i++) {
+    const stride = n > 320 ? Math.ceil(n / 320) : 1;
+    for (let i = 0; i + stride < n; i += stride) {
       const a = (trail.head - n + i + trail.cap * 2) & trail.mask;
-      const b2 = (a + 1) & trail.mask;
-      if (trail.brk[b2]) continue;
-      const t0 = i / (n - 1), al = 0.05 + 0.9 * t0 * t0;
+      const b2 = (trail.head - n + i + stride + trail.cap * 2) & trail.mask;
+      let jumped = false;
+      for (let j = 1; j <= stride; j++) {
+        if (trail.brk[(a + j) & trail.mask]) { jumped = true; break; }
+      }
+      if (jumped) continue;                          // never bridge a wormhole jump
+      const t0 = i / (n - 1), al = 0.06 + 0.72 * t0 * t0;
       pushSeg(trail.p[a * 3], trail.p[a * 3 + 1], trail.p[a * 3 + 2],
               trail.p[b2 * 3], trail.p[b2 * 3 + 1], trail.p[b2 * 3 + 2],
-              1.2 + 4.0 * t0, lerp(1.0, 0.20, t0), lerp(0.16, 0.92, t0), lerp(0.80, 1.0, t0), al, 0);
+              1.2 + 3.2 * t0, lerp(1.0, 0.20, t0), lerp(0.16, 0.92, t0), lerp(0.80, 1.0, t0), al, 0);
     }
   }
   // 150-frame RK4 forecast
@@ -1346,7 +1447,7 @@ function buildInstances() {
       const a = i * 3, b3 = a + 3;
       if (fcPts[a] === fcPts[b3] && fcPts[a + 1] === fcPts[b3 + 1] && fcPts[a + 2] === fcPts[b3 + 2]) break;
       pushSeg(fcPts[a], fcPts[a + 1], fcPts[a + 2], fcPts[b3], fcPts[b3 + 1], fcPts[b3 + 2],
-              2.4, 0.35, 0.95, 1.0, 0.85, 1);
+              1.8, 0.35, 0.95, 1.0, 0.75, 1);
     }
   }
 }
@@ -1403,7 +1504,7 @@ function draw() {
 
   if (G.layers.bloom) {
     // P3 bright pass
-    pBright[0] = 0.75; pBright[1] = 1.0; pBright[2] = 1 / R.bw; pBright[3] = 1 / R.bh;
+    pBright[0] = 1.25; pBright[1] = 1.0; pBright[2] = 1 / R.bw; pBright[3] = 1 / R.bh;
     q.writeBuffer(R.ubBright, 0, pBright);
     p = enc.beginRenderPass({ colorAttachments: [{ view: texViews(R.bloomA), loadOp: 'clear',
       clearValue: { r: 0, g: 0, b: 0, a: 1 }, storeOp: 'store' }] });
@@ -1422,7 +1523,7 @@ function draw() {
 
   // P6 composite: bloom + chromatic aberration + ACES + vignette + scanline + dither -> sRGB
   pComp[0] = R.w; pComp[1] = R.h;
-  pComp[4] = G.layers.bloom ? 0.55 : 0.0; pComp[5] = 1.0; pComp[7] = 1.0;
+  pComp[4] = G.layers.bloom ? 0.30 : 0.0; pComp[5] = 0.92; pComp[7] = 0.25;
   q.writeBuffer(R.ubComp, 0, pComp);
   p = enc.beginRenderPass({ colorAttachments: [{ view: R.ctx.getCurrentTexture().createView(), loadOp: 'clear',
     clearValue: { r: 0, g: 0, b: 0, a: 1 }, storeOp: 'store' }] });
@@ -1568,12 +1669,31 @@ function frameMsAvg() {                          // mean of the last 120 frames 
   for (let i = 0; i < n; i++) sum += frameLog[(frameNo - 1 - i) & 2047];
   return sum / n;
 }
+// Percentiles over the whole recorded window. Only called by the tools, so the
+// one scratch buffer below is reused instead of allocating per query.
+const sortBuf = new Float32Array(2048);
+function frameStats() {
+  const n = Math.min(frameLogN, 2048);
+  if (!n) return { n: 0 };
+  for (let i = 0; i < n; i++) sortBuf[i] = frameLog[(frameNo - n + i) & 2047];
+  const a = sortBuf.subarray(0, n);
+  a.sort();                                     // typed-array sort is numeric
+  const q = p => a[Math.min(n - 1, Math.max(0, Math.round(p * (n - 1))))];
+  let sum = 0;
+  for (let i = 0; i < n; i++) sum += a[i];
+  const tail = Math.max(0, n - 1 - Math.floor(n * 0.001));   // the 0.1% slowest frame
+  return { n, avg: sum / n, p50: q(0.5), p90: q(0.9), p99: q(0.99), p999: q(0.999),
+           max: a[n - 1], low01fps: 1000 / a[tail] };
+}
+const heapMB = () => (performance.memory ? performance.memory.usedJSHeapSize / 1048576 : 0);
+let heapAtStart = 0;
 function frameStep(dt) {
   if (keys.space) {
     if (G.state === 'FLYING' || G.state === 'CRASHED') G.state = 'REWIND';
   } else if (G.state === 'REWIND') endRewind(false);
   const t0 = performance.now();
   stepPhysics(dt);
+  updateParticles(dt);
   updateForecast();
   updateCamera(dt);
   updateFieldUniform();
@@ -1594,12 +1714,12 @@ function frame(now) {
 
 /* ---------- 14. scripted critic frames + test API ---------- */
 const FRAMES = [
-  { name: 'aim-slingshot', level: 0, cam: [-0.55, 0.62, 26], v: [2.30, 0, 1.30], steps: 0 },
-  { name: 'sling-around', level: 0, cam: [-1.25, 0.34, 20], v: [2.32, 0, 1.32], steps: 900 },
-  { name: 'binary-eight', level: 1, cam: [-2.30, 1.00, 24], v: [2.10, 0, 1.85], steps: 1000 },
-  { name: 'portal-jump', level: 1, cam: [-0.20, 0.22, 21], v: [2.45, 0, 1.10], steps: 1500 },
-  { name: 'black-hole', level: 2, cam: [-1.45, 0.50, 23], v: [2.05, 0.35, 1.55], steps: 1800 },
-  { name: 'rewind-window', level: 2, cam: [-0.85, 0.14, 17], v: [1.95, 0.30, -1.20], steps: 2400 }
+  { name: 'aim-slingshot', level: 0, cam: [-0.55, 0.66, 18], v: [2.30, 0, 1.30], steps: 0 },
+  { name: 'sling-around', level: 0, cam: [-1.25, 0.52, 15], v: [2.32, 0, 1.32], steps: 900 },
+  { name: 'binary-eight', level: 1, cam: [-2.30, 1.00, 17], v: [2.10, 0, 1.85], steps: 1000 },
+  { name: 'portal-jump', level: 1, cam: [-0.20, 0.44, 16], v: [2.45, 0, 1.10], steps: 1500 },
+  { name: 'black-hole', level: 2, cam: [-1.45, 0.62, 16], v: [2.05, 0.35, 1.55], steps: 1800 },
+  { name: 'rewind-window', level: 2, cam: [-0.85, 0.36, 14], v: [1.95, 0.30, -1.20], steps: 2400 }
 ];
 let scriptedV = null;
 function rewindSteps(n) {
@@ -1719,6 +1839,13 @@ const __game = {
   hud(on) { G.hudOn = !!on; document.querySelectorAll('.hud').forEach(el => el.classList.toggle('hidden', !G.hudOn)); return G.hudOn; },
   pause(v) { G.paused = v !== false; return G.paused; },
   frameTimes() { return { n: Math.min(frameLogN, 2048), avg: frameMsAvg() }; },
+  frameStats, heapMB,
+  resetStats() {
+    frameLogN = 0; frameNo = 0; lastMs = 0; physMs = 0;
+    heapAtStart = heapMB();
+    return true;
+  },
+  heapGrowthMB() { return heapMB() - heapAtStart; },
   auditRewind,
   forecastPoints() { return fcPts; },
   aimPreview(vx, vy, vz) { scriptedV = [vx, vy, vz]; G.state = 'AIMING'; aim.active = true; return G.state; },

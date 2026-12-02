@@ -16,18 +16,19 @@ const ROOT = path.resolve(__dirname, '..');
 // through the tonemapper, so both are rejected the same way.
 function frameStats(file) {
   const im = decode(file);
-  let s = 0, s2 = 0, n = 0, mn = 1, mx = 0;
+  let s = 0, s2 = 0, n = 0, mn = 1, mx = 0, sat = 0;
   for (let y = 0; y < im.h; y++) {
     for (let x = 0; x < im.w; x++) {
       const o = (y * im.w + x) * im.ch;
       const l = (0.2126 * im.data[o] + 0.7152 * im.data[o + 1] + 0.0722 * im.data[o + 2]) / 255;
       s += l; s2 += l * l; n++;
+      if (l > 0.98) sat++;
       if (l < mn) mn = l;
       if (l > mx) mx = l;
     }
   }
   const mean = s / n;
-  return { w: im.w, h: im.h, mean, sd: Math.sqrt(Math.max(0, s2 / n - mean * mean)), min: mn, max: mx };
+  return { w: im.w, h: im.h, mean, sd: Math.sqrt(Math.max(0, s2 / n - mean * mean)), min: mn, max: mx, sat: sat / n };
 }
 
 // B12: the camera may change what is drawn, never where the probe goes.
@@ -115,7 +116,7 @@ async function run(add, opts) {
       add('B6 frame ' + i + ' (' + names[i] + ') switches the camera and is not blank',
           got === names[i] && st.sd > 0.05 && st.max - st.min > 0.3 && st.mean > 0.03 && st.mean < 0.97,
           path.basename(file) + ' mean=' + st.mean.toFixed(3) + ' sd=' + st.sd.toFixed(3) +
-          ' range=' + st.min.toFixed(2) + '..' + st.max.toFixed(2) + ' cam=' +
+          ' sat=' + (st.sat * 100).toFixed(1) + '% ' +
           camState.yaw.toFixed(2) + '/' + camState.pitch.toFixed(2) + '/' + camState.dist.toFixed(1));
     }
 

@@ -195,6 +195,7 @@ async function launch(opts = {}) {
     if (file) fs.writeFileSync(file, Buffer.from(r.data, 'base64'));
     return r.data.length;
   };
+  b.send = (method, params, timeoutMs) => send(method, params || {}, timeoutMs);
   b.sleep = sleep;
   b.pending = rec.pending;
   b.closed = false;
