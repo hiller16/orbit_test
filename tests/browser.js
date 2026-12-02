@@ -35,6 +35,7 @@ const CAM_SEP_SCRIPT = `(function () {
   const cams = [[-0.55, 0.55, 26], [-2.10, 1.20, 15], [-2.90, -0.20, 32]];
   const sigs = [], shots = [];
   for (const c of cams) {
+    __game.setLevel(1);
     __game.resetCam();
     __game.setCam(c[0], c[1], c[2]);
     __game.retry();
@@ -125,6 +126,65 @@ async function run(add, opts) {
     add('B12 camera angle does not change the trajectory', sep.same && screenDiffers,
         '300 steps identical for 3 camera angles ' + (screenDiffers ? 'and the projected point does move'
          : 'but the projected point never moved (' + sep.screen.join(' / ') + ')') + '; first steps ' + sep.head + '...');
+
+    // B8 rewind: 8 captures inside one rewind window must not flicker, and the
+    //    ring buffer has to give the path back exactly.
+    await b.eval('__game.setLevel(1); __game.resetCam(); __game.retry(); __game.launch(' + vx.toFixed(6) + ', 0, ' + vz.toFixed(6) + '); __game.fastForward(300);');
+    const audit = await b.eval('__game.auditRewind(300)');
+    await b.eval('__game.retry(); __game.launch(' + vx.toFixed(6) + ', 0, ' + vz.toFixed(6) + '); __game.fastForward(300); __game.setSpace(true);');
+    const means = [];
+    for (let i = 0; i < 8; i++) {
+      const file = path.join(OUT, 'rewind' + i + '.png');
+      await b.screenshot(file, 'png');
+      means.push(frameStats(file).mean);
+      await sleep(110);
+    }
+    let jump = 0;
+    for (let i = 1; i < means.length; i++) jump = Math.max(jump, Math.abs(means[i] - means[i - 1]));
+    const rewState = JSON.parse(await b.eval('(__game.setSpace(false), JSON.stringify([__game.state, __game.getStats().ring]))'));
+    add('B8 rewinding does not flicker and restores the path exactly',
+        jump <= 0.05 && means.every(m => m > 0.03 && m < 0.97) && audit <= 1e-9,
+        'worst adjacent frame-mean difference ' + jump.toFixed(4) + ' over 8 captures (means ' +
+        means.map(m => m.toFixed(3)).join(' ') + '), auditRewind(300) = ' + Number(audit).toExponential(2));
+
+    // B9 a crash is not the end: holding SPACE flies the probe back out of the star.
+    await b.eval('__game.setLevel(1); __game.retry(); __game.launch(1.5, 0, 0); __game.fastForward(1200);');
+    const snap = 'JSON.stringify([__game.state, __game.getStats().fuel, __game.getStats().ring, __game.getStats().simTime])';
+    const crashed = await b.eval('__game.state');
+    const before = JSON.parse(await b.eval(snap));
+    await b.eval('__game.setSpace(true)');
+    await sleep(700);
+    const during = JSON.parse(await b.eval(snap));
+    const fuelAtCrash = before[1];
+    await b.eval('__game.setSpace(false)');
+    await sleep(120);                                     // let one frame release the rewind
+    const after = JSON.parse(await b.eval(snap));
+    add('B9 a crash is redeemed by reversing time',
+        crashed === 'CRASHED' && during[0] === 'REWIND' && after[0] !== 'CRASHED' &&
+        during[3] < before[3] && during[2] < before[2] && during[1] > before[1],
+        'state ' + crashed + ' -> ' + during[0] + ' -> ' + after[0] +
+        '; simTime ' + before[3].toFixed(3) + ' -> ' + during[3].toFixed(3) +
+        '; history slots ' + before[2] + ' -> ' + during[2] +
+        '; energy ' + fuelAtCrash.toFixed(3) + ' -> ' + during[1].toFixed(3) + ' -> ' + after[1].toFixed(3));
+
+    // B10 docking: the launch the Node solver found really clears sector 1 in the browser.
+    await b.eval('__game.setLevel(1); __game.retry(); __game.launch(' + vx.toFixed(6) + ', ' + vy.toFixed(6) + ', ' + vz.toFixed(6) + '); __game.fastForward(2000);');
+    const won = JSON.parse(await b.eval('JSON.stringify([__game.state, document.getElementById("result").style.display, ' +
+      'document.getElementById("rStars").textContent.length, document.getElementById("rTime").textContent, ' +
+      'document.getElementById("rEnergy").textContent])'));
+    add('B10 docking opens the result panel with a full score sheet',
+        won[0] === 'WON' && won[1] === 'block' && won[2] === 3 && /s$/.test(won[3]),
+        'state ' + won[0] + ', panel ' + (won[1] || 'hidden') + ', stars ' + won[2] +
+        ' glyphs, flight ' + won[3] + ', energy ' + won[4]);
+
+    // B11 the three sectors contain what the plan promises.
+    const lvl = JSON.parse(await b.eval('JSON.stringify([1,2,3].map(i => __game.levelInfo(i)))'));
+    add('B11 sector content: 1 star / binary + wormhole / moving black hole + repulsors',
+        lvl[0].stars === 1 && lvl[0].portalPairs === 0 &&
+        lvl[1].stars === 2 && lvl[1].portalPairs === 1 &&
+        lvl[2].moving === true && lvl[2].repellers >= 1,
+        lvl.map(l => 'L' + l.level + ' ' + l.stars + ' star(s), ' + l.portalPairs + ' wormhole pair(s), ' +
+          l.repellers + ' repulsor(s)' + (l.moving ? ', moving source' : '')).join(' | '));
 
     // B7 nothing complained.
     add('B7 no console errors or page exceptions', b.errors.length === 0,

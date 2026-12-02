@@ -1141,16 +1141,21 @@ function launch(vx, vy, vz) {
   ring.push(G.s, 0, PHYS.energy(G.world, 0, G.s), G.fuel, trail.head, 0, 0, 0, 0);
   setMsg('SPACE reverses time');
 }
+// fastForward: run the simulation without waiting for frames. Used by the critic frames
+// and by the tests, so it has to go through the same event handlers as a real flight.
 function fastForward(steps) {
   const h = CFG.dt;
   for (let i = 0; i < steps; i++) {
     const ev = PHYS.stepWithEvents(G.world, G.s, G.simTime, h, CFG.integ, evOut);
-    G.simTime += h;
+    G.simTime += h; G.flightTime += h;
+    G.fuel = Math.max(0, G.fuel - G.drain * h);
     const brk = ev === PHYS.EV_PORTAL ? 1 : 0;
+    if (ev === PHYS.EV_PORTAL) { G.jumps = evOut[0]; addBurst(G.s[0], G.s[1], G.s[2], 0.55, 0.25, 1.0); }
     addTrailPoint(G.s[0], G.s[1], G.s[2], brk);
     ring.push(G.s, G.simTime, PHYS.energy(G.world, G.simTime, G.s), G.fuel, trail.head, brk, G.jumps, 0, 0);
-    if (ev === PHYS.EV_CRASH) { G.state = 'CRASHED'; break; }
-    if (ev === PHYS.EV_GOAL) { G.state = 'WON'; break; }
+    if (ev === PHYS.EV_CRASH) { crash('probe burned up'); break; }
+    if (ev === PHYS.EV_GOAL) { win(); break; }
+    if (G.fuel <= 0) { crash('time-energy exhausted'); break; }
   }
 }
 function stepPhysics(dt) {
@@ -1669,6 +1674,17 @@ const __game = {
   getStats, setFrame, set level(i) { loadLevel(i); }, get level() { return G.level + 1; },
   get state() { return G.state; },
   setLevel(i) { loadLevel(i - 1); return G.level + 1; },
+  levelInfo(i) {
+    const L = LEVELS[clamp(i - 1, 0, 2)], w = G.world;
+    return {
+      level: clamp(i - 1, 0, 2) + 1, name: L.name, time: L.time, vCap: L.vCap,
+      stars: L.bodies.filter(b => b.m > 0).length,
+      obstacles: L.bodies.filter(b => b.m <= 0).length,
+      moving: L.bodies.some(b => !!b.path),
+      portalPairs: Math.floor(L.portals.length / 2), repellers: L.repellers.length,
+      goal: { x: L.goal.x, y: L.goal.y, z: L.goal.z, r: L.goal.r }, start: L.start
+    };
+  },
   retry() { retry(); return G.state; },
   launch(vx, vy, vz) { launch(vx, vy, vz); return G.state; },
   fastForward(n) { fastForward(n); return G.state; },
