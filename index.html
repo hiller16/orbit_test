@@ -1352,8 +1352,10 @@ function stepPhysics(dt) {
     if (Math.abs(G.s[0]) > 24 || Math.abs(G.s[2]) > 24 || Math.abs(G.s[1]) > 18) { crash('probe left the sector'); break; }
   }
 }
-function aimVelocity(out) {
-  if (scriptedV && !aim.dragging) {
+function aimVelocity(out, realDrag) {
+  // A critic frame can park a scripted launch vector here; a genuine pointer release
+  // (realDrag) must always win, otherwise the player's drag is silently ignored.
+  if (scriptedV && !realDrag && !aim.dragging) {
     out[0] = scriptedV[0]; out[1] = scriptedV[1]; out[2] = scriptedV[2];
     return Math.hypot(scriptedV[0], scriptedV[1], scriptedV[2]);
   }
@@ -1852,7 +1854,9 @@ function bindInput() {
   canvas.addEventListener('contextmenu', e => e.preventDefault());
   canvas.addEventListener('pointerdown', e => {
     const p = evPos(e);
-    canvas.setPointerCapture(e.pointerId);
+    // Synthetic events (tests, automation) carry a pointerId with no active pointer,
+    // which makes setPointerCapture throw; capture is a convenience, not a requirement.
+    try { canvas.setPointerCapture(e.pointerId); } catch (err) { /* no active pointer */ }
     if (e.button === 2) { orbit = { x: p[0], y: p[1] }; return; }
     if (G.state === 'WON') return;
     aim.active = true; aim.dragging = true;
@@ -1872,7 +1876,12 @@ function bindInput() {
     if (!aim.dragging) return;
     aim.dragging = false;
     const len = Math.hypot(aim.x1 - aim.x0, aim.y1 - aim.y0);
-    if (G.state === 'AIMING' && len > 8) launch(tmpAim[0], tmpAim[1], tmpAim[2]);
+    // Recompute at release: tmpAim otherwise holds the previous frame's forecast, so a
+    // release right after the last move would launch with a stale (or zero) velocity.
+    if (G.state === 'AIMING' && len > 8) {
+      scriptedV = null;                        // the player took over from the critic script
+      aimVelocity(tmpAim, true); launch(tmpAim[0], tmpAim[1], tmpAim[2]);
+    }
     else if (G.state !== 'FLYING') aim.active = false;
   };
   canvas.addEventListener('pointerup', up);

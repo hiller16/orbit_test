@@ -113,8 +113,17 @@ function staticChecks() {
     if (t.diag) console.log('  # ' + t.diag);
   });
   const failed = tests.filter(t => !t.ok).length;
-  console.log('# ' + (tests.length - failed) + '/' + tests.length + ' passed  (static + physics A1-A9' +
-              (fs.existsSync(path.join(ROOT, 'tests', 'browser.js')) ? ' + browser B3-B14)' : ')') +
+  // Derive the ID ranges from the names that actually ran, so this line cannot go stale
+  // the way a hand-written "B3-B14" did every time a browser assertion was added.
+  const ids = (p) => tests.map(t => { const m = t.name.match(p); return m ? +m[1] : -1; })
+    .filter(n => n >= 0).sort((a, b) => a - b);
+  const range = (letter, p) => {
+    const v = ids(p);
+    return v.length ? letter + v[0] + '-' + v[v.length - 1] : '';
+  };
+  const physics = range('A', /^A(\d+)\b/), browser = range('B', /^B(\d+)\b/);
+  console.log('# ' + (tests.length - failed) + '/' + tests.length + ' passed  (static' +
+              (physics ? ' + physics ' + physics : '') + (browser ? ' + browser ' + browser : '') + ')' +
               (failed ? '  ' + failed + ' FAILED' : ''));
   process.exitCode = failed ? 1 : 0;
 })().catch(e => {

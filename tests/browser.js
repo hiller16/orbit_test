@@ -263,6 +263,44 @@ async function run(add, opts) {
         on.sd.toFixed(3) + ' edge=' + on.edge.toFixed(3) + ', without sd=' + off.sd.toFixed(3) +
         ' edge=' + off.edge.toFixed(3));
 
+    // B16 the pointer path itself: everything above launches through __game, so without
+    //     this the drag-to-aim wiring (and its camera-plane projection) is untested.
+    const dragScript = (dx, dy) => `(function () {
+      __game.setLevel(1); __game.retry(); __game.resetCam(); __game.hideOverlay();
+      const c = document.querySelector('canvas'), r = c.getBoundingClientRect();
+      const cx = r.width * 0.5, cy = r.height * 0.5;
+      const at = (x, y) => ({ bubbles: true, cancelable: true, pointerId: 1, pointerType: 'mouse',
+        button: 0, buttons: 1, clientX: r.left + x, clientY: r.top + y });
+      c.dispatchEvent(new PointerEvent('pointerdown', at(cx, cy)));
+      c.dispatchEvent(new PointerEvent('pointermove', at(cx + ${dx}, cy + ${dy})));
+      c.dispatchEvent(new PointerEvent('pointerup', at(cx + ${dx}, cy + ${dy})));
+      const s = __game.getStats();
+      return JSON.stringify([s.state, s.vx, s.vy, s.vz, s.speed]);
+    })()`;
+    const d1 = JSON.parse(await b.eval(dragScript(-150, -60)));
+    const d2 = JSON.parse(await b.eval(dragScript(150, 60)));
+    const d3 = JSON.parse(await b.eval(dragScript(-60, -24)));
+    const dot = (a, c) => (a[1] * c[1] + a[2] * c[2] + a[3] * c[3]) / Math.max(1e-9, a[4] * c[4]);
+    add('B16 dragging the mouse aims and launches (direction follows the drag)',
+        d1[0] === 'FLYING' && d1[4] > 0.2 && d2[0] === 'FLYING' && dot(d1, d2) < -0.9 &&
+        d3[0] === 'FLYING' && d3[4] > 0.2 && d3[4] < 0.6 * d1[4],
+        '|v| = ' + d1[4].toFixed(3) + ' for a 161 px drag vs ' + d3[4].toFixed(3) +
+        ' at 65 px (ratio ' + (d3[4] / d1[4]).toFixed(2) + ', drag ratio 0.40) and the reversed ' +
+        'drag gives cos = ' + dot(d1, d2).toFixed(3) + '; v1 = (' + d1[1].toFixed(2) + ', ' +
+        d1[2].toFixed(2) + ', ' + d1[3].toFixed(2) + ')');
+
+    // B17 a real Space keydown/keyup pair (not __game.setSpace) starts and releases the rewind.
+    await b.eval('__game.setLevel(1); __game.retry(); __game.launch(' + vx.toFixed(6) + ', 0, ' + vz.toFixed(6) + '); __game.fastForward(400);');
+    await b.eval('__game.press(" ")');
+    await sleep(260);
+    const kDown = JSON.parse(await b.eval('JSON.stringify([__game.state, __game.getStats().rewound])'));
+    await b.eval('(window.dispatchEvent(new KeyboardEvent("keyup", { key: " " })), true)');
+    await sleep(160);
+    const kUp = await b.eval('__game.state');
+    add('B17 the Space key itself starts and releases the rewind',
+        kDown[0] === 'REWIND' && kDown[1] > 0 && kUp !== 'REWIND',
+        'keydown -> ' + kDown[0] + ' (' + kDown[1].toFixed(2) + ' s reversed), keyup -> ' + kUp);
+
     // B7 nothing complained.
     add('B7 no console errors or page exceptions', b.errors.length === 0,
         b.errors.length ? b.errors.join(' | ').slice(0, 300) : '0 errors');

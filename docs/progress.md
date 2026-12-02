@@ -1,7 +1,7 @@
 # ORBIT DRIFT — 進度紀錄（orbit/）
 
-> 更新時間：2026-12-02（WP1–WP5、WP7–WP9 完成；WP6 僅剩 minimap 備選）。
-> 階段：**可玩、全綠（38/38），C1/C2/C3 達標，三關平衡已用腳本飛行驗證，README 已交付**。
+> 更新時間：2026-12-02（WP1–WP9 全部完成，含原先列為備選的 minimap）。
+> 階段：**可玩、全綠（41/41：A1–A9＋B3–B17＋C1–C3 達標），三關平衡已用腳本飛行驗證，README 已交付**。
 > 交付物將是單一自含的 `orbit/index.html`（WebGPU、全程序化、無引擎）。
 > 本專案與根目錄的 Kelp Cathedral 海底場景完全分離；根目錄唯一的改動是
 > `package.json` 的 `test` 指向 `orbit/tests/verify.js`（舊場景測試保留為 `npm run test:kelp`）。
@@ -60,7 +60,7 @@
 
 | 項目 | 實測 | 門檻 |
 |---|---|---|
-| `npm test` | **39/39 全綠**（靜態 7＋物理 A1–A9 共 10＋瀏覽器 B3–B15 共 22） | 全綠 |
+| `npm test` | **41/41 全綠**（靜態 7＋物理 A1–A9 共 10＋瀏覽器 B3–B17 共 24） | 全綠 |
 | A1 RK4 能量漂移（3D 傾斜軌道 20 週期） | 6.15e-12 | ≤ 1e-8 |
 | A9 角動量漂移 | 7.19e-13（Euler 1.88e-1） | ≤ 1e-9 |
 | A4 CCD（單步 14 倍星半徑） | 0 穿透，命中時刻與解析解一致 | 0 穿透 |
@@ -74,7 +74,7 @@
 | C1 幀時間（1920×1200，關 vsync，10 秒視窗 n≈1790） | **avg 5.57 ms、p50 5.6、p99 5.7、p99.9 5.7、max 16.7（只有 1 幀）、0.1% low 175.4 fps** | avg ≤ 11、p99 ≤ 20 |
 | C2 零配置 | 300 幀 `usedJSHeapSize` 增長 **0 MB** | ≤ 8 MB |
 | C3 per-pass GPU（1920×1200，submit-fence） | bg+grid 0.893／glow 0.115／minimap 0.012／bright 0.080／blurH 0.022／blurV 0.019／composite 0.086，**總和 1.227 ms** | 7 pass 總和 ≤ 8 ms |
-| 體積 | raw **104.8 KiB** / minified **72.3 KiB** / gzip **24.7 KiB** | ≤ 200 KiB（目標 ≤ 120） |
+| 體積 | raw **105.5 KiB** / minified **72.4 KiB** / gzip **24.7 KiB** | ≤ 200 KiB（目標 ≤ 120） |
 
 ## 3. 驗證指令
 
@@ -133,8 +133,24 @@ node orbit\probes\phys3d.js       # 計畫期的 3D 守恆／成本／蟲洞探�
    （whole mean 0.152→0.173）、近黑像素 14%→2%、sd 還略降，**深黑被填掉＝對比變差**，
    所以整段回退（`git checkout`），並把這組數字留在這裡免得下一輪又加回去。
    教訓：改視覺前先量，`stats.js` 比看圖便宜（不吃掉對話的圖片額度）。
-7. **殘留（偏好取向，需要真人試玩）**：拖曳靈敏度 `gain`／`vmax` 手感、rewind 幀底部一小簇
-   淡線狀偽影（量不出來、只在縮圖隱約可見）、是否要 minimap。
+7. **輸入路徑補測（新增 B16／B17），一次抓到兩個真 bug**：整套 B 測試原本都用
+   `__game.launch()`／`__game.setSpace()` 直接操模擬，**沒有碰過滑鼠與鍵盤事件本身**，
+   所以拖曳瞄準與 Space 的接線是測試盲區。補上真的 `PointerEvent` 拖曳後浮出來的是：
+   ① `pointerup` 用的 `tmpAim` 是**上一幀**預測留下的值（`updateForecast` 才算一次），
+      放開的那一瞬間發射會拿到過期、甚至為零的初速；
+   ② critic frame 會在 `scriptedV` 上留一組腳本初速，而 `aimVelocity` 的捷徑條件是
+      `scriptedV && !aim.dragging`——`up` 之中已經先把 `dragging` 清成 false 了，
+      於是**玩家的拖曳被腳本值蓋掉**（實測三種拖曳都發射同一個向量 (2.30, 0, 2.88)）。
+   修法：`aimVelocity(out, realDrag)` 多一個參數，真的放開一律用拖曳並清掉 `scriptedV`；
+   順手把 `setPointerCapture` 包進 `try`（合成事件沒有 active pointer，會擲錯，
+   不然 B7 會被這朵無害的錯誤雲弄紅）。
+   B16 現在量到：反向往返 cos = **−1.000**（證明發射方向真的鎖在相機影像平面且對拖曳線性）、
+   65 px／161 px 的速率比 **0.40**＝拖曳長度比。B17：`keydown` → `REWIND`（倒帶 0.20 s）、
+   `keyup` → `FLYING`。
+8. **殘留（偏好取向，需要真人試玩）**：拖曳靈敏度手感——`aimVelocity` 的金額是
+   `min(dragLen,1) × maxSpeed × sqrt(perPx × 26)`，`perPx` 隨縮放變大，
+   所以**拉得越遠發得越猛**之外還多一層「相機拉得越遠發得越猛」，實測 161 px 拖曳＝4.20 速率
+   （`maxSpeed` 4.6 並不是真的上限）；rewind 幀底部一小簇淡線狀偽影（量不出來、只在縮圖隱約可見）。
 
 ## 5. 接手必讀
 
