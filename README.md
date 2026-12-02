@@ -74,6 +74,7 @@ node orbit\tests\physics.js                         # 只跑物理（Node，不�
 node orbit\tests\browser.js                         # 只跑瀏覽器（無頭 Edge + 真 GPU）
 node tools\check.js orbit\index.html                # 語法 + 自含檢查 + raw/min/gzip
 node orbit\tools\shoot.js --size 1280x800 --scale 0.6 --out _shots     # 6 張 critic 幀
+node orbit\tools\stats.js --band 0.0-0.45 --band 0.62-1.0   # 亮度／對比／近黑占比，不用看圖
 node orbit\tools\shoot.js --size 1920x1200 --scale 0.5 --perf 6 --nolimit   # 幀時間／heap
 node orbit\tools\shoot.js --size 1920x1200 --frames 1 --passes 12 --copies 12 --out _c3
 node tools\mdcheck.js orbit\docs\plans\01-nbody-orbit.md orbit\docs\progress.md

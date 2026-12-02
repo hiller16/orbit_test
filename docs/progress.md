@@ -79,6 +79,7 @@ node orbit\tests\browser.js       # 只跑 B3–B14；ORBIT_TEST_SIZE=1920x1200 
 node tools\check.js orbit\index.html          # 語法＋自含＋raw/min/gzip
 node tools\mdcheck.js orbit\docs\plans\01-nbody-orbit.md orbit\docs\progress.md
 node orbit\tools\shoot.js --size 1280x800 --scale 0.6 --out _shots   # 6 張 critic frames
+node orbit\tools\stats.js --band 0.0-0.45 --band 0.62-1.0            # 亮度／sd／近黑占比（不用看圖）
 node orbit\tools\shoot.js --size 1920x1200 --scale 0.5 --perf 6 --nolimit   # C1/C2
 node orbit\tools\shoot.js --size 1920x1200 --frames 1 --passes 12 --copies 12 --out _c3  # C3
 node orbit\tools\sheet.js --out _shots\sheet.jpg --cols 2 --w 900 _shots\0*.jpg   # 拼圖省額度
@@ -114,8 +115,14 @@ node orbit\probes\phys3d.js       # 計畫期的 3D 守恆／成本／蟲洞探�
 4. **平衡已做（見上方 WP5 與 B14）**：時間額度收緊、par 取自求解器、★ 規則寫進 `starCount()`，
    並用 B14 在瀏覽器實際飛完三關守著。手感（拖曳靈敏度 `gain`、`vmax`）仍未由真人試玩校過。
 5. **README 已交付**：`orbit/README.md`（玩法、按鍵、URL 參數、開發指令、實測數字、已知限制）。
-6. **殘留小瑕疵（第 3 輪再看）**：rewind 幀底部仍有一小簇淡線狀偽影（可能是目標光柱＋環
-   在逆流相機角度下的重疊），以及 horizon 下方大片黑暗（星雲太淡，考慮加一條地平線光帶）。
+6. **critic 第 3 輪（已量、已收回）**：懷疑「地平線下方太黑」，先在 `fsBg` 加了一條地平線光帶，
+   結果 `orbit/tools/stats.js` 量出來前提是錯的——下方帶（y 0.62–1.0）本來就有
+   mean 0.09–0.17、sd 0.126（網格與光暈住在那裡），光帶只是把整張提亮
+   （whole mean 0.152→0.173）、近黑像素 14%→2%、sd 還略降，**深黑被填掉＝對比變差**，
+   所以整段回退（`git checkout`），並把這組數字留在這裡免得下一輪又加回去。
+   教訓：改視覺前先量，`stats.js` 比看圖便宜（不吃掉對話的圖片額度）。
+7. **殘留（偏好取向，需要真人試玩）**：拖曳靈敏度 `gain`／`vmax` 手感、rewind 幀底部一小簇
+   淡線狀偽影（量不出來、只在縮圖隱約可見）、是否要 minimap。
 
 ## 5. 接手必讀
 
