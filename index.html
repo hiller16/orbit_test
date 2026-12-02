@@ -170,6 +170,7 @@ const CFG = {
   bloom: Math.max(0.125, Math.min(1, num('bloom', 0.5))),
   seed: num('seed', 1), dpr: num('dpr', 1),
   hud: Q.get('hud') !== '0', noinfo: Q.get('noinfo') === '1', perf: Q.get('perf') === '1',
+  mini: Q.get('mini') !== '0',
   hide: (Q.get('hide') || '').split(',').filter(s => s),
   frame: Q.get('frame') || '', maxSpeed: num('vmax', 4.6), gain: num('gain', 0.021),
   energy: num('energy', 100), rewindGain: num('rewindGain', 1.6)
@@ -898,24 +899,24 @@ struct MVSOut { @builtin(position) pos : vec4<f32>, @location(0) uv : vec2<f32> 
   let uv = in.uv;                                 // [-1,1] across the map square
   let r = length(uv);
   if (r > 1.0) { return vec4<f32>(0.0); }         // round map: the scene shows at the corners
-  var col = vec3<f32>(0.010, 0.026, 0.052);
+  var col = vec3<f32>(0.030, 0.070, 0.125);
   let gf = abs(fract(uv * 2.5) - 0.5) * 0.4;      // five cells across the radius
   let gline = 1.0 - smoothstep(0.0, 0.030, min(gf.x, gf.y));
-  col += vec3<f32>(0.04, 0.20, 0.28) * gline * 0.60;
+  col += vec3<f32>(0.05, 0.26, 0.34) * gline * 0.95;
   let ax = 1.0 - smoothstep(0.0, 0.010, min(abs(uv.x), abs(uv.y)));
-  col += vec3<f32>(0.10, 0.40, 0.50) * ax * 0.35;
+  col += vec3<f32>(0.12, 0.45, 0.55) * ax * 0.55;
   let e = field.pars.w;                           // half-extent of the map in world units
   for (var i = 0; i < 4; i = i + 1) {
-    let s = field.src[i];
+    let s = field.well[i];
     if (s.w <= 0.0) { continue; }
     let p = vec2<f32>(s.x, -s.z) / e;
     let d = length(uv - p);
-    col += vec3<f32>(0.10, 0.50, 0.70) * exp(-pow((d - 0.10) * 26.0, 2.0)) * 0.5;
+    col += vec3<f32>(0.30, 0.90, 1.15) * exp(-pow((d - 0.10) * 26.0, 2.0)) * 0.85;
   }
-  col *= 1.0 - 0.30 * smoothstep(0.55, 1.0, r);
+  col *= 1.0 - 0.22 * smoothstep(0.55, 1.0, r);
   let rim = exp(-pow((r - 0.962) * 30.0, 2.0));
-  col += vec3<f32>(0.22, 0.80, 1.00) * rim * 1.10;
-  return vec4<f32>(col * 1.45, 0.88 + rim * 0.12);
+  col += vec3<f32>(0.30, 0.95, 1.20) * rim * 1.25;
+  return vec4<f32>(col * 1.55, 0.92 + rim * 0.08);
 }
 `;
 
@@ -1088,7 +1089,8 @@ async function initGPU() {
   R.gridCount = idx.length;
 
   const mBg = shader(SH.bg, 'bg'), mGrid = shader(SH.grid, 'grid'),
-        mSpr = shader(SH.sprite, 'sprite'), mSeg = shader(SH.seg, 'seg'), mPost = shader(SH.post, 'post');
+        mSpr = shader(SH.sprite, 'sprite'), mSeg = shader(SH.seg, 'seg'),
+        mMini = shader(SH.mini, 'mini'), mPost = shader(SH.post, 'post');
   const L = (entries) => R.device.createBindGroupLayout({ entries });
   const u = GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT;
   const layFull = L([{ binding: 0, visibility: u, buffer: { type: 'uniform' } },
@@ -1109,6 +1111,9 @@ async function initGPU() {
              alpha: { srcFactor: 'one', dstFactor: 'one', operation: 'add' } } };
   const DEPTH_ON = { format: 'depth32float', depthWriteEnabled: true, depthCompare: 'less' };
   const DEPTH_RO = { format: 'depth32float', depthWriteEnabled: false, depthCompare: 'less' };
+  const ALPHA = { format: 'rgba16float',
+    blend: { color: { srcFactor: 'src-alpha', dstFactor: 'one-minus-src-alpha', operation: 'add' },
+             alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' } } };
   const DEPTH_NEVER = { format: 'depth32float', depthWriteEnabled: false, depthCompare: 'always' };
   const P = (opts) => R.device.createRenderPipeline(opts);
 
@@ -1125,6 +1130,15 @@ async function initGPU() {
   R.pl.seg = P({ layout: R.device.createPipelineLayout({ bindGroupLayouts: [laySpr] }),
     vertex: { module: mSeg, entryPoint: 'vsSeg' }, fragment: { module: mSeg, entryPoint: 'fsSeg', targets: [ADD] },
     primitive: { topology: 'triangle-strip' }, depthStencil: DEPTH_RO });
+  // Minimap: alpha-blended over the finished scene inside its own viewport, no depth at all.
+  R.pl.mini = P({ layout: R.device.createPipelineLayout({ bindGroupLayouts: [layFull] }),
+    vertex: { module: mMini, entryPoint: 'vsMini' },
+    fragment: { module: mMini, entryPoint: 'fsMini', targets: [ALPHA] } });
+  // Same sprite/segment shaders, but the radar pass has no depth attachment at all.
+  R.pl.sprMini = P({ layout: R.device.createPipelineLayout({ bindGroupLayouts: [laySpr] }),
+    vertex: { module: mSpr, entryPoint: 'vsSpr' }, fragment: { module: mSpr, entryPoint: 'fsSpr', targets: [ADD] } });
+  R.pl.segMini = P({ layout: R.device.createPipelineLayout({ bindGroupLayouts: [laySpr] }),
+    vertex: { module: mSeg, entryPoint: 'vsSeg' }, fragment: { module: mSeg, entryPoint: 'fsSeg', targets: [ADD] } });
   R.pl.bright = P({ layout: R.device.createPipelineLayout({ bindGroupLayouts: [layPost] }),
     vertex: { module: mPost, entryPoint: 'vsFull' }, fragment: { module: mPost, entryPoint: 'fsBright',
       targets: [{ format: 'rg11b10ufloat' }] } });
@@ -1145,7 +1159,7 @@ const G = {
   s: new Float64Array(6), simTime: 0, fuel: CFG.energy, shots: 0, jumps: 0,
   rewindSec: 0, flightTime: 0, paused: false, freeze: false, hudOn: CFG.hud,
   elev: 0, drain: 1, movingSrc: false,
-  layers: { grid: true, bg: true, glow: true, bloom: true, trail: true, forecast: true }
+  layers: { grid: true, bg: true, glow: true, bloom: true, trail: true, forecast: true, mini: CFG.mini }
 };
 for (const h of CFG.hide) if (h in G.layers) G.layers[h] = false;
 const ring = PHYS.makeRing(4096);
@@ -1444,7 +1458,7 @@ function updateFieldUniform() {
   }
   for (; n < 4; n++) { fieldData[n * 4] = 0; fieldData[n * 4 + 1] = 0; fieldData[n * 4 + 2] = 0; fieldData[n * 4 + 3] = 0; }
   // pars: unused, well depth, grid line spacing, unused
-  fieldData[16] = 0; fieldData[17] = GRID_DEPTH; fieldData[18] = 1.0; fieldData[19] = 0;
+  fieldData[16] = 0; fieldData[17] = GRID_DEPTH; fieldData[18] = 1.0; fieldData[19] = MINI.E;
   // pars2: contour spacing, camera fade in/out, plane half-extent (edge fade)
   fieldData[20] = 1.5; fieldData[21] = 26; fieldData[22] = 64; fieldData[23] = GRID_HALF;
 }
@@ -1571,6 +1585,9 @@ function buildPostGroups() {
   const B = (layout, entries) => R.device.createBindGroup({ layout, entries });
   const L = R.layouts; if (!L) return;
   R.bg.full = B(L.layFull, [{ binding: 0, resource: { buffer: R.ubCam } }, { binding: 1, resource: { buffer: R.ubField } }]);
+  R.bg.mini = B(L.layFull, [{ binding: 0, resource: { buffer: R.ubCamMini } }, { binding: 1, resource: { buffer: R.ubField } }]);
+  R.bg.sprMini = B(L.laySpr, [{ binding: 0, resource: { buffer: R.ubCamMini } }, { binding: 2, resource: { buffer: R.bufSpr } }]);
+  R.bg.segMini = B(L.laySpr, [{ binding: 0, resource: { buffer: R.ubCamMini } }, { binding: 2, resource: { buffer: R.bufSeg } }]);
   R.bg.spr = B(L.laySpr, [{ binding: 0, resource: { buffer: R.ubCam } }, { binding: 2, resource: { buffer: R.bufSpr } }]);
   R.bg.seg = B(L.laySpr, [{ binding: 0, resource: { buffer: R.ubCam } }, { binding: 2, resource: { buffer: R.bufSeg } }]);
   R.bg.bright = B(L.layPost, [{ binding: 1, resource: texViews(R.hdr) }, { binding: 2, resource: R.sampler }, { binding: 3, resource: { buffer: R.ubBright } }]);
@@ -1618,8 +1635,24 @@ function draw() {
   }
   p.end();
 
+  // P3 minimap: the same HDR target again, but only its corner rectangle. No depth, and
+  // alpha blending so the round corners let the scene through. Drawn before bloom so the
+  // radar goes through the same tonemapper as the world (its rim gets a little glow).
+  if (G.layers.mini) {
+    q.writeBuffer(R.ubCamMini, 0, camDataMini);
+    p = enc.beginRenderPass({ colorAttachments: [{ view: hv, loadOp: 'load', storeOp: 'store' }] });
+    p.setViewport(MINI.x, MINI.y, MINI.size, MINI.size, 0, 1);
+    p.setScissorRect(MINI.x, MINI.y, MINI.size, MINI.size);
+    p.setPipeline(R.pl.mini); p.setBindGroup(0, R.bg.mini); p.draw(3);
+    // The real bodies on top of the radar, through the mini camera: that is the point of
+    // the map (the probe and the docking ring stay findable when the world hides them).
+    if (sprN) { p.setPipeline(R.pl.sprMini); p.setBindGroup(0, R.bg.sprMini); p.draw(4, sprN); }
+    if (segN) { p.setPipeline(R.pl.segMini); p.setBindGroup(0, R.bg.segMini); p.draw(4, segN); }
+    p.end();
+  }
+
   if (G.layers.bloom) {
-    // P3 bright pass
+    // P4 bright pass
     pBright[0] = 1.25; pBright[1] = 1.0; pBright[2] = 1 / R.bw; pBright[3] = 1 / R.bh;
     q.writeBuffer(R.ubBright, 0, pBright);
     p = enc.beginRenderPass({ colorAttachments: [{ view: texViews(R.bloomA), loadOp: 'clear',
@@ -1656,9 +1689,10 @@ function draw() {
    what gets subtracted is the *previous prefix* (passes 0..k minus passes 0..k-1), which
    cancels the fence latency exactly because both sides pay it once. Reached only through
    __game.profilePasses(); the live loop keeps its single submit per frame. */
-const PASS_NAMES = ['bg+grid', 'glow', 'bright', 'blurH', 'blurV', 'composite'];
+const PASS_NAMES = ['bg+grid', 'glow', 'minimap', 'bright', 'blurH', 'blurV', 'composite'];
 async function profilePasses(n, copies) {
-  const q = R.device.queue, acc = new Float64Array(7);   // [empty, prefix0..5]
+  const NP = PASS_NAMES.length;
+  const q = R.device.queue, acc = new Float64Array(NP + 1);   // [empty, prefix0..NP-1]
   const COPIES = Math.max(1, Math.round(copies || 8));
   // Composite normally writes the swapchain image, which is only valid inside one rAF
   // callback. Profiling spans many awaits, so it gets a scratch target of the same size.
@@ -1684,14 +1718,21 @@ async function profilePasses(n, copies) {
       if (sprN) { p.setPipeline(R.pl.spr); p.setBindGroup(0, R.bg.spr); p.draw(4, sprN); }
       if (segN) { p.setPipeline(R.pl.seg); p.setBindGroup(0, R.bg.seg); p.draw(4, segN); }
     } else if (k === 2) {
+      p = enc.beginRenderPass({ colorAttachments: [{ view: hv, loadOp: 'load', storeOp: 'store' }] });
+      p.setViewport(MINI.x, MINI.y, MINI.size, MINI.size, 0, 1);
+      p.setScissorRect(MINI.x, MINI.y, MINI.size, MINI.size);
+      p.setPipeline(R.pl.mini); p.setBindGroup(0, R.bg.mini); p.draw(3);
+      if (sprN) { p.setPipeline(R.pl.sprMini); p.setBindGroup(0, R.bg.sprMini); p.draw(4, sprN); }
+      if (segN) { p.setPipeline(R.pl.segMini); p.setBindGroup(0, R.bg.segMini); p.draw(4, segN); }
+    } else if (k === 3) {
       p = enc.beginRenderPass({ colorAttachments: [{ view: texViews(R.bloomA), loadOp: 'clear',
         clearValue: { r: 0, g: 0, b: 0, a: 1 }, storeOp: 'store' }] });
       p.setPipeline(R.pl.bright); p.setBindGroup(0, R.bg.bright); p.draw(3);
-    } else if (k === 3) {
+    } else if (k === 4) {
       p = enc.beginRenderPass({ colorAttachments: [{ view: texViews(R.bloomB), loadOp: 'clear',
         clearValue: { r: 0, g: 0, b: 0, a: 1 }, storeOp: 'store' }] });
       p.setPipeline(R.pl.blur); p.setBindGroup(0, R.bg.blurAB); p.draw(3);
-    } else if (k === 4) {
+    } else if (k === 5) {
       p = enc.beginRenderPass({ colorAttachments: [{ view: texViews(R.bloomA), loadOp: 'clear',
         clearValue: { r: 0, g: 0, b: 0, a: 1 }, storeOp: 'store' }] });
       p.setPipeline(R.pl.blur); p.setBindGroup(0, R.bg.blurBA); p.draw(3);
@@ -1716,16 +1757,15 @@ async function profilePasses(n, copies) {
   profiling = true;                                  // nothing else may touch the GPU now
   for (let i = 0; i < n; i++) {
     await timed(0, -1);
-    for (let k = 0; k < 6; k++) await timed(k + 1, k);
+    for (let k = 0; k < NP; k++) await timed(k + 1, k);
   }
   profiling = false;
   scratch.destroy();
-  gpuMs = r.sum;                       // let the HUD show the measured total afterwards
   const fence = acc[0] / n;
   const r = { names: PASS_NAMES, iterations: n, copies: COPIES, ms: [], prefix: [], sum: 0,
               fenceMs: +fence.toFixed(3), size: [R.w, R.h] };
   const uptoMs = (slot) => (acc[slot] / n - fence) / COPIES;
-  for (let k = 0; k < 6; k++) {
+  for (let k = 0; k < NP; k++) {
     const upto = uptoMs(k + 1);                      // passes 0..k, per single frame
     const prev = k ? uptoMs(k) : 0;
     r.prefix.push(+upto.toFixed(3));
@@ -1733,6 +1773,7 @@ async function profilePasses(n, copies) {
     r.ms.push(+v.toFixed(3)); r.sum += v;
   }
   r.sum = +r.sum.toFixed(3);
+  gpuMs = r.sum;                       // let the HUD show the measured total afterwards
   return r;
 }
 
@@ -1851,6 +1892,7 @@ function bindInput() {
     else if (k === 'f') cam.follow = !cam.follow;
     else if (k === 'c') resetCam();
     else if (k === 'h') toggleHud();
+    else if (k === 'm') G.layers.mini = !G.layers.mini;
     else if (k === 'p') G.paused = !G.paused;
     else if (k === 'q') G.elev = clamp(G.elev - 0.06, -1.2, 1.2);
     else if (k === 'e') G.elev = clamp(G.elev + 0.06, -1.2, 1.2);
@@ -1923,6 +1965,7 @@ function frameStep(dt) {
   updateParticles(dt);
   updateForecast();
   updateCamera(dt);
+  updateMiniCamera();
   updateFieldUniform();
   buildInstances();
   physMs = physMs * 0.9 + (performance.now() - t0) * 0.1;
@@ -2057,6 +2100,7 @@ const __game = {
     return { x: (cx / cw * 0.5 + 0.5) * R.w, y: (1 - (cy / cw * 0.5 + 0.5)) * R.h, z: cz / cw, w: cw };
   },
   layers: G.layers,
+  miniRect() { return [MINI.x, MINI.y, MINI.size, MINI.size]; },
   get device() { return R.device; },
   // WGSL probe used while developing: '' means the module compiled cleanly.
   compileTest(code) {

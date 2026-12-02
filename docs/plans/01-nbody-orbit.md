@@ -173,16 +173,17 @@ A→B 的變換定義為 `M = R_B · diag(−1, +1, −1) · R_Aᵀ`（`R_P` 是
 - **反閃爍規則**：畫面 100% 由 snapshot 派生（無隨機、無累加動畫），粒子用 snapshot 內的計數器
   做 seeded 偏移 → 逆流畫面與原本正向畫面逐幀對稱。
 
-### 2.7 渲染 pass 結構（6 pass，無 MSAA）
+### 2.7 渲染 pass 結構（7 pass，無 MSAA）
 
 | # | Pass | 輸出／深度 | 內容 |
 |---|---|---|---|
 | 1 | Opaque | HDR `rgba16float` 全解析度 ＋ `depth32float` | 背景 fullscreen quad：nebula（value-noise fbm 5 oct）＋三層程序化星野＋塵；**扭曲引力網格**（XZ 平面 mesh，VS 依位勢 `Φ` 把頂點往下壓成重力井，FS 畫 `fract(k·Φ)` 等勢線＋霓虹格線）；球體：恆星本體、黑洞、小行星、目標環基座（instanced，解析式球面著色＋`fwidth` AA） |
 | 2 | Glow（加性） | 同一 HDR，depth-test、**不寫 depth** | 星冠／色球 billboard、黑洞吸積盤＋光子環、斥力穹頂、蟲洞 mouth＋漩渦、**3D 粒子尾跡**（camera-facing ribbon）、預測虛線（3D 折線）、探測器＋引擎火焰、撞擊／傳送火花 |
-| 3 | Bright | ½ 解析度 `rg11b10ufloat` | 亮度閾值提取（只讓霓虹亮部 bloom） |
-| 4 | Blur H | 同上 | 9-tap gaussian |
-| 5 | Blur V | 同上 | 9-tap gaussian（光暈太緊時，WP6 加第二級 ¼） |
-| 6 | Composite | canvas `bgra8unorm` | HDR + bloom → exposure → filmic（ACES 近似）→ 色散（CA）→ scanline → vignette → **有序 dither** → sRGB |
+| 3 | Minimap | 同一 HDR，**只畫右下角 viewport**（scissor 限制光柵）、無深度 | 頂視雷達盤（`fsMini` 畫圓盤＋格線＋軸＋恆星環＋外框），同一 pass 內用**迷你正交相機**重畫一遍 sprite 與 segment instance（實測 0.028 ms） |
+| 4 | Bright | ½ 解析度 `rg11b10ufloat` | 亮度閾值提取（只讓霓虹亮部 bloom） |
+| 5 | Blur H | 同上 | 9-tap gaussian |
+| 6 | Blur V | 同上 | 9-tap gaussian（光暈太緊時，WP6 加第二級 ¼） |
+| 7 | Composite | canvas `bgra8unorm` | HDR + bloom → exposure → filmic（ACES 近似）→ 色散（CA）→ scanline → vignette → **有序 dither** → sRGB |
 
 - **重力場視覺全部在 GPU**：網格頂點位移與等勢線都由 uniform 內的 ≤3 個重力源即時算出，
   CPU 每幀只更新 uniform（無網格重建、零配置）。
@@ -190,8 +191,10 @@ A→B 的變換定義為 `M = R_B · diag(−1, +1, −1) · R_Aᵀ`（`R_P` 是
   （寬度以**螢幕像素**為準，遠處不會細到看不見），加性混合、顏色隨時間漸層（cyan → magenta）。
 - **預測虛線**：3D 折線 150 點（每 4 個物理子步取一點），dash 由弧長參數在 FS 產生、
   末端淡出；探測器半徑、蟲洞口、目標環都以 billboard 或定向圓盤疊加。
-- **minimap（WP6 備選）**：在同一 render pass 用第二個 viewport 畫「頂視縮影」，
-  reuse 同一套 shader（不新增 pass），幫助 3D 方向感。
+- **minimap（WP6 已做，與原計畫的偏差）**：原本想「不新增 pass」，實作後發現雷達需要
+  **獨立的正交相機 uniform** 且不能帶深度附著件，硬塞進 glow pass 反而要多綁一份 binding；
+  故獨立成 pass 3，靠 `setViewport`＋`setScissorRect` 把開銷限制在右下角（1200p 實測 0.028 ms）。
+  instance 資料不重建，只換相機 uniform；`cam.misc.xy` 讓雷達縮小井光暈（0.5）、放大標記（1.9）。
 - **降載階梯**（若 C1 未達標，依序砍，**不降輸出解析度**）：bloom ½→¼ → 網格 96×96→64×64 →
   fbm 5→4 oct → 粒子 2048→1280 → 星野層數 3→2。
 
@@ -205,7 +208,7 @@ A→B 的變換定義為 `M = R_B · diag(−1, +1, −1) · R_Aᵀ`（`R_P` 是
 | `R` | 重試本關（等同 HUD 重試按鈕） |
 | `1` `2` `3` | 直接切關卡；HUD ◀ ▶ 按鈕同樣可切（已過關才可往後） |
 | `F` / `C` | 跟隨視角 ⇄ 自由視角 / 重置相機 |
-| `H` / `P` / `Esc` | HUD 開關 / 暫停 / 關遮標 |
+| `H` / `M` / `P` / `Esc` | HUD 開關 / 雷達開關（`?mini=0` 預關）/ 暫停 / 關遮標 |
 
 - **3D 瞄準的歧義怎麼解**：發射方向永遠落在相機影像平面（朝向相機視線的方向用「相機距離＋`Q`/`E`
   微調仰角」表達），加上**即時 3D 預測虛線**與 minimap，玩家不需要在 3D 裡「盲猜深度」。
@@ -341,7 +344,7 @@ orbit/
 |---|---|---|
 | C1 | 幀時間（關 vsync） | avg ≤ 11 ms、p99 ≤ 20 ms；記錄 max 與 0.1% low |
 | C2 | 零配置 | 300 幀 `usedJSHeapSize` 增長 ≤ 8 MB（無 GC 鋸齒） |
-| C3 | per-pass GPU ms（submit-fence） | 6 pass 總和 ≤ 8 ms，並列出每 pass 數字 |
+| C3 | per-pass GPU ms（submit-fence） | 7 pass 總和 ≤ 8 ms，並列出每 pass 數字 |
 
 ### D. 體積
 

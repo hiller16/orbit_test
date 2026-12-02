@@ -31,6 +31,27 @@ function frameStats(file) {
   return { w: im.w, h: im.h, mean, sd: Math.sqrt(Math.max(0, s2 / n - mean * mean)), min: mn, max: mx, sat: sat / n };
 }
 
+// Same statistics inside a fractional box - used to prove the minimap rectangle has content.
+function regionStats(file, f) {
+  const im = decode(file);
+  const x0 = Math.floor(f[0] * im.w), x1 = Math.ceil(f[2] * im.w);
+  const y0 = Math.floor(f[1] * im.h), y1 = Math.ceil(f[3] * im.h);
+  let n = 0, s = 0, s2 = 0, e = 0, eN = 0;
+  const lum = (o) => (0.2126 * im.data[o] + 0.7152 * im.data[o + 1] + 0.0722 * im.data[o + 2]) / 255;
+  for (let y = y0; y < y1; y++) {
+    for (let x = x0; x < x1; x++) {
+      const o = (y * im.w + x) * im.ch, l = lum(o);
+      n++; s += l; s2 += l * l;
+      if (x + 1 < x1 && y + 1 < y1) {                  // same neighbour rule as tools/region.js
+        e += Math.abs(l - lum((y * im.w + x + 1) * im.ch)) + Math.abs(l - lum(((y + 1) * im.w + x) * im.ch));
+        eN++;
+      }
+    }
+  }
+  const mean = s / n;
+  return { mean, sd: Math.sqrt(Math.max(0, s2 / n - mean * mean)), edge: 2 * e / Math.max(1, eN) };
+}
+
 // B12: the camera may change what is drawn, never where the probe goes.
 const CAM_SEP_SCRIPT = `(function () {
   const cams = [[-0.55, 0.55, 26], [-2.10, 1.20, 15], [-2.90, -0.20, 32]];
@@ -222,6 +243,25 @@ async function run(add, opts) {
           r[0] === 'WON' && r[1] > 0 && r[2] > 0,
           r[0] + ' after ' + r[1].toFixed(2) + ' s with ' + r[2].toFixed(1) + ' energy left of 100');
     }
+
+    // B15 the radar: the same frame with the minimap on and off has to differ inside
+    // its own rectangle (a pass that silently stopped drawing used to look fine here).
+    const rect = JSON.parse(await b.eval('JSON.stringify(__game.miniRect())'));
+    const box = [rect[0] / W, rect[1] / H, (rect[0] + rect[2]) / W, (rect[1] + rect[3]) / H];
+    await b.eval('__game.setFrame(1); __game.layers.mini = true;');
+    await sleep(400);
+    await b.screenshot(path.join(OUT, 'mini-on.png'), 'png');
+    await b.eval('__game.layers.mini = false;');
+    await sleep(400);
+    await b.screenshot(path.join(OUT, 'mini-off.png'), 'png');
+    const on = regionStats(path.join(OUT, 'mini-on.png'), box);
+    const off = regionStats(path.join(OUT, 'mini-off.png'), box);
+    await b.eval('__game.layers.mini = true;');
+    add('B15 the minimap draws a structured radar in its own rectangle',
+        on.sd > 0.04 && on.edge > off.edge * 2 && rect[0] > W * 0.5 && rect[1] > H * 0.5,
+        'radar box ' + rect.join(',') + ' at ' + W + 'x' + H + ' (bottom-right); with map sd=' +
+        on.sd.toFixed(3) + ' edge=' + on.edge.toFixed(3) + ', without sd=' + off.sd.toFixed(3) +
+        ' edge=' + off.edge.toFixed(3));
 
     // B7 nothing complained.
     add('B7 no console errors or page exceptions', b.errors.length === 0,

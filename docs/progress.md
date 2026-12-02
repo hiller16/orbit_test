@@ -22,10 +22,10 @@
   - **蟲洞 3D 框架變換**（4 組任意朝向）：速率差 **0.00**、A→B→A 往返 **2.54e-16**、
     `dot(v_out,n_B) = −dot(v_in,n_A)` 誤差 **1.11e-16** → 變換式定案 `M = R_B·diag(−1,+1,−1)·R_Aᵀ`。
 - **驗收骨架**：`tests/verify.js`（TAP）＝靜態階段（計畫 WP 表／驗收表齊全、index.html 自含、
-  體積、內嵌 JS 語法）＋ `tests/physics.js`（A1–A9）＋ `tests/browser.js`（B3–B14），一次跑完。
+  體積、內嵌 JS 語法）＋ `tests/physics.js`（A1–A9）＋ `tests/browser.js`（B3–B15），一次跑完。
 - **WP1 骨架**：WebGPU init、resize/dpr、3D 透視軌道相機（手寫 4×4，無套件）、星野＋星雲背景、
-  扭曲引力網格（等勢線用 log 間距）、球體精靈（恒星／黑洞／小行星／蟲洞／目標／探測器／粒子）、
-  加性粒子尾跡與虛線預測、6 個 render pass（bg→grid→sprite/seg→bright→blur×2→composite）、
+  扭曲引力網格（等勢線用 log 間距）、球體精靈（恆星／黑洞／小行星／蟲洞／目標／探測器／粒子）、
+  加性粒子尾跡與虛線預測、7 個 render pass（bg→grid→sprite/seg→minimap→bright→blur×2→composite）、
   bloom／ACES／CA／scanline／Bayer dither、HUD DOM、`__game` 測試 API、幀計時。
 - **WP2 物理核心**：RK4／Verlet／Euler 可切換（`?integ=`）、多星＋斥力球（smoothstep 窗，C¹）＋
   移動源（解析式 `path(t)`，逆流時以 `simTime` 解析還原，免累加漂移）、能量與角動量。
@@ -39,22 +39,28 @@
   ★ 規則＝「一次發射 ＋ 用時 ≤ 2.5×par ＋ 逆流用量 ≤ par」（`starCount()`）。
   **B14** 在瀏覽器用同一組解飛完三關：6.67 s／9.34 s／13.57 s，都還剩 80.4／77.8／76.6 能量，
   代表「可達」與「額度夠」同時成立；`1/2/3`、`R`、`←/→` 可用。
-- **WP6（部分）**：`?hide=grid,bg,glow,bloom,trail,forecast` 圖層 A/B；6 個 critic frames
-  （`?frame=0..5`，每個自帶相機角度與腳本飛行）。**尚未做**：minimap（計畫 §2.7 備選）。
+- **WP6 完成**：`?hide=grid,bg,glow,bloom,trail,forecast,mini` 圖層 A/B；6 個 critic frames
+  （`?frame=0..5`，每個自帶相機角度與腳本飛行）；**minimap 已做**（計畫 §2.7 備選轉正）：
+  右下角圓形頂視雷達，`fsMini` 畫盤面（格線／軸／恆星環／外框），同一 pass 內用正交迷你相機
+  （`camDataMini`，`mOrtho`＋`mLookAt` 由正上方往下看）把 sprite／segment instance 重畫一遍，
+  所以探測器、尾跡、預測虛線、目標環在雷達上都有位置；`cam.misc.xy`（0.5／1.9）專供雷達
+  縮小井光暈、放大標記。位置 `MINI = 右下角、邊距讓開按鈕列`，大小 `clamp(H*0.22, 128, 250)`。
+  `?mini=0` 完全不建立、`M` 鍵執行中開關。**新增 B15**：同一幀開／關雷達，雷達矩形內的
+  sd 0.043→0.115、edge 0.022→0.071（≥2× 才算真的有畫），並斷言矩形在右下象限。
 - **WP7 完成**：C1、C2、C3 全達標。C3 用 submit-fence（本機 WebGPU 無 timestamp-query）：
   `__game.profilePasses(n, copies)` 量「pass 0..k」的前綴時間並相減，`shoot.js --passes 12 --copies 12`
   可直接產出；量測期間 `profiling` 旗標讓 live 幀暫停 draw，否則雜訊大到前綴不單調。
   數字與做法細節寫在 `orbit/docs/reports/perf.md`。
 - **WP8 critic 第 1 輪**：修掉「白色箭頭狀過曝塊」——glow pass 用 `(one, one)` 加色混合時
   `src.rgb` **不會**乘 alpha，per-instance alpha 只作用在 alpha 通道，上百顆光暈疊加就飽和。
-  `fsSpr` 結尾改成 `out.rgb * alpha * cut` 後，所有 alpha 調參才真正生效；接著重調恒星日冕、
+  `fsSpr` 結尾改成 `out.rgb * alpha * cut` 後，所有 alpha 調參才真正生效；接著重調恆星日冕、
   探測器光暈、斥力球、蟲洞口、目標環、尾跡與 exhaust 粒子，並把 ring 峰值對齊物理半徑。
 
 ## 2. 目前實測數字（2026-12-02）
 
 | 項目 | 實測 | 門檻 |
 |---|---|---|
-| `npm test` | **38/38 全綠**（靜態 7＋物理 A1–A9 共 10＋瀏覽器 B3–B14 共 21） | 全綠 |
+| `npm test` | **39/39 全綠**（靜態 7＋物理 A1–A9 共 10＋瀏覽器 B3–B15 共 22） | 全綠 |
 | A1 RK4 能量漂移（3D 傾斜軌道 20 週期） | 6.15e-12 | ≤ 1e-8 |
 | A9 角動量漂移 | 7.19e-13（Euler 1.88e-1） | ≤ 1e-9 |
 | A4 CCD（單步 14 倍星半徑） | 0 穿透，命中時刻與解析解一致 | 0 穿透 |
@@ -64,16 +70,17 @@
 | B8 逆流閃爍 | 8 張連續截圖平均亮度最大相鄰差 **0.0052**、`auditRewind(300)=0` | ≤ 0.05 |
 | B10 過關 | 飛行 6.67 s（par 6.7 s）、剩餘能量 80.4、★ 3 顆、面板數值齊全 | WON＋面板 |
 | B14 三關可在自身額度內通關 | 6.67／9.34／13.57 s，剩餘能量 80.4／77.8／76.6 | 三關皆 WON |
-| C1 幀時間（1920×1200，關 vsync） | **avg 6.57 ms、p50 6.5、p99 7.3、p99.9 7.5、max 16.7**、0.1% low 59.9 fps | avg ≤ 11、p99 ≤ 20 |
+| B15 雷達有內容 | 同幀開／關：盤面 sd 0.043→**0.115**、edge 0.022→**0.071**，矩形在右下象限 | 有結構且 ≥2× |
+| C1 幀時間（1920×1200，關 vsync，10 秒視窗 n≈1790） | **avg 5.57 ms、p50 5.6、p99 5.7、p99.9 5.7、max 16.7（只有 1 幀）、0.1% low 175.4 fps** | avg ≤ 11、p99 ≤ 20 |
 | C2 零配置 | 300 幀 `usedJSHeapSize` 增長 **0 MB** | ≤ 8 MB |
-| C3 per-pass GPU（1920×1200，submit-fence） | bg+grid 0.959／glow 0.074／bright 0.078／blurH 0.011／blurV 0.019／composite 0.122，**總和 1.262 ms** | 總和 ≤ 8 ms |
-| 體積 | raw **97.2 KiB** / minified **67.0 KiB** / gzip **23.4 KiB** | ≤ 200 KiB（目標 ≤ 120） |
+| C3 per-pass GPU（1920×1200，submit-fence） | bg+grid 0.893／glow 0.115／minimap 0.012／bright 0.080／blurH 0.022／blurV 0.019／composite 0.086，**總和 1.227 ms** | 7 pass 總和 ≤ 8 ms |
+| 體積 | raw **104.8 KiB** / minified **72.3 KiB** / gzip **24.7 KiB** | ≤ 200 KiB（目標 ≤ 120） |
 
 ## 3. 驗證指令
 
 ```
 cd C:\project_02
-npm.cmd test                      # 38/38：靜態 + A1–A9 + B3–B14（會開無頭 Edge，約 25 s）
+npm.cmd test                      # 39/39：靜態 + A1–A9 + B3–B15（會開無頭 Edge，約 25 s）
 npm.cmd run test:kelp             # 舊海底場景的 17 項測試（不受本專案影響）
 node orbit\tests\physics.js       # 只跑 A1–A9（TAP，不需瀏覽器）
 node orbit\tests\browser.js       # 只跑 B3–B14；ORBIT_TEST_SIZE=1920x1200 可改解析度
@@ -81,8 +88,8 @@ node tools\check.js orbit\index.html          # 語法＋自含＋raw/min/gzip
 node tools\mdcheck.js orbit\docs\plans\01-nbody-orbit.md orbit\docs\progress.md
 node orbit\tools\shoot.js --size 1280x800 --scale 0.6 --out _shots   # 6 張 critic frames
 node orbit\tools\stats.js --band 0.0-0.45 --band 0.62-1.0            # 亮度／sd／近黑占比（不用看圖）
-node orbit\tools\shoot.js --size 1920x1200 --scale 0.5 --perf 6 --nolimit   # C1/C2
-node orbit\tools\shoot.js --size 1920x1200 --frames 1 --passes 12 --copies 12 --out _c3  # C3
+node orbit\tools\perfsum.js                    # C1+C2+C3 一頁彙總（預設 1920x1200 全解析度）
+node orbit\tools\shoot.js --size 1920x1200 --scale 0.4 --perf 10 --nolimit   # C1/C2（10 秒較準）
 node orbit\tools\sheet.js --out _shots\sheet.jpg --cols 2 --w 900 _shots\0*.jpg   # 拼圖省額度
 node orbit\tools\dbg.js --args "?noinfo=1&frame=1" --eval "JSON.stringify(__game.getStats())"
 node orbit\probes\phys3d.js       # 計畫期的 3D 守恆／成本／蟲洞探針（可重跑）
@@ -111,8 +118,12 @@ node orbit\probes\phys3d.js       # 計畫期的 3D 守恆／成本／蟲洞探�
    800×500 視窗、最長狀態字串那一幀），把這類排版退步變成會红的測試。
    另：HUD 的 `GPU` 欄本機量不到（無 timestamp-query），改成顯示 `n/a`，
    跑過 `profilePasses()` 之後才會變成實測總和，不再顯示假的 0.00。
-3. **minimap（計畫 §2.7 備選）**：同一 pass 用第二個 viewport 畫頂視縮影，幫玩家定位離面目標；
-   若加上，記得同步 B6 的非空白斷言。
+3. **效能報告已更新**（`docs/reports/perf.md`）：補上 minimap 那一列（只花 0.012 ms）、
+   重算 C1（含雷達 avg 5.57 ms），並查清 `max = 16.7 ms` 的來源——2 秒與 10 秒兩種視窗都
+   **只有 1 幀**，正好一個 60 Hz 週期＝開機被 vsync 擋住的第一幀，不是穩定期抖動。
+   順帶發現短視窗的 `0.1% low` 會被這一幀污染（59.9 fps），所以報告改用 10 秒視窗（175 fps）。
+   新增 `orbit/tools/perfsum.js`：一頁彙總 C1＋C2＋C3（原本要串兩條 shoot.js 指令、
+   自己讀 JSON）。
 4. **平衡已做（見上方 WP5 與 B14）**：時間額度收緊、par 取自求解器、★ 規則寫進 `starCount()`，
    並用 B14 在瀏覽器實際飛完三關守著。手感（拖曳靈敏度 `gain`、`vmax`）仍未由真人試玩校過。
 5. **README 已交付**：`orbit/README.md`（玩法、按鍵、URL 參數、開發指令、實測數字、已知限制）。

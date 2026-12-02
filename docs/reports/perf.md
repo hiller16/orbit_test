@@ -3,20 +3,29 @@
 量測時間：2026-12-02。機器：Windows 11 25H2、AMD Ryzen AI Max+ 395（Radeon 8060S iGPU）、
 Chrome/Edge WebGPU（D3D12 backend）、解析度 **1920×1200 dpr=1**（全解析度，不縮窗）。
 無頭 Edge（`--headless=new --use-angle=d3d11on12`），所以 rAF 上限不是螢幕更新率，
-C1 一律加 `--nolimit`（關掉頁面的 `?nolimit` 節流）看真实吞吐。
+C1 一律加 `--nolimit`（關掉頁面的 `?nolimit` 節流）看真實吞吐。
 
-## C1 幀時間（`node orbit/tools/shoot.js --size 1920x1200 --scale 0.5 --perf 6 --nolimit`）
+> 一條指令就能重算本報告的三張表：`node orbit/tools/perfsum.js`（C1＋C2＋C3，預設
+> 1920×1200 全解析度、`--perf 6 --passes 8 --copies 12 --nolimit`）。
+
+## C1 幀時間（`node orbit/tools/shoot.js --size 1920x1200 --scale 1 --perf 6 --nolimit`）
 
 指令會跑一段腳本化的飛行（三關來回、含發射／撞毀／逆流），不是 idle 畫面。
+下表是**含 minimap**（7 個 pass）的最新一次量測；括號是加 minimap 之前的數字。
 
-| 項目 | 實測 | 門檻 |
+| 項目 | 實測（10 秒視窗，n≈1790） | 門檻 |
 |---|---|---|
-| avg | **6.57 ms**（≈152 fps） | ≤ 11 ms |
-| p50 | 6.5 ms | — |
-| p99 | 7.3 ms | ≤ 20 ms |
-| p99.9 | 7.5 ms | — |
-| max | 16.7 ms | 記錄用 |
-| 0.1% low | 59.9 fps | 記錄用 |
+| avg | **5.57 ms**（≈180 fps；加 minimap 前 6.57 ms） | ≤ 11 ms |
+| p50 | 5.6 ms | — |
+| p99 | 5.7 ms | ≤ 20 ms |
+| p99.9 | 5.7 ms | — |
+| max | 16.7 ms（**只有 1 幀**，見下） | 記錄用 |
+| 0.1% low | **175.4 fps** | 記錄用 |
+
+`max` 那根 16.7 ms 正好是一個 60 Hz 週期，而且 **2 秒與 10 秒兩種視窗都只出現一次**
+（`--perf 2` 時 n≈360，它剛好落進 0.1% tail，所以那時 0.1% low 會被寫成 59.9 fps；
+`--perf 10` 時 n≈1790，p99.9 回到 5.7 ms、0.1% low 是 175 fps）。
+判讀：**開機後被 vsync 擋住的第一幀**，不是穩定期的重複抖動。
 
 ## C2 零每幀配置（同上指令的 `growth`）
 
@@ -36,30 +45,33 @@ C1 一律加 `--nolimit`（關掉頁面的 `?nolimit` 節流）看真实吞吐�
 2. **live 幀會搶 GPU**：rAF 迴圈一邊跑一邊量，雜訊大到前綴不單調（會出現負的差值）。
    量測期間把 `profiling` 旗標打開，`draw()` 直接回傳，讓被量的 submit 獨佔 GPU。
 
-1920×1200、`copies=12`、`iterations=12`，画面停在第 1 關飛行中的 critic frame：
+1920×1200、`copies=12`、`iterations=8`，畫面停在第 1 關飛行中的 critic frame（含 minimap）：
 
-| pass | GPU ms | 內容 |
-|---|---|---|
-| bg+grid | **0.959** | 星野＋星雲 fbm（5 octaves）＋扭曲引力網格（96×96 索引幾何） |
-| glow | 0.074 | 精靈（星／黑洞／蟲洞／探測器／粒子）＋尾跡＋預測虛線，全部加性不寫深度 |
-| bright | 0.078 | 1/2 解析度亮部抽取（rg11b10float） |
-| blurH | 0.011 | 可分離模糊横向 |
-| blurV | 0.019 | 可分離模糊縦向 |
-| composite | 0.122 | bloom＋色散＋ACES＋暗角＋掃描線＋Bayer 抖動 → sRGB |
-| **總和** | **1.262** | 門檻 ≤ 8 ms ✅ |
+| pass | GPU ms | prefix | 內容 |
+|---|---|---|---|
+| bg+grid | **0.893** | 0.893 | 星野＋星雲 fbm（5 octaves）＋扭曲引力網格（96×96 索引幾何） |
+| glow | 0.115 | 1.007 | 精靈（星／黑洞／蟲洞／探測器／粒子）＋尾跡＋預測虛線，全部加性不寫深度 |
+| minimap | 0.012 | 1.020 | 右下角雷達：同一批 instance 用正交迷你相機重畫一遍（小視窗＋裁剪） |
+| bright | 0.080 | 1.100 | 1/2 解析度亮部抽取（rg11b10float） |
+| blurH | 0.022 | 1.122 | 可分離模糊橫向 |
+| blurV | 0.019 | 1.141 | 可分離模糊縱向 |
+| composite | 0.086 | 1.227 | bloom＋色散＋ACES＋暗角＋掃描線＋Bayer 抖動 → sRGB |
+| **總和** | **1.227** | | 門檻：7 個 pass ≤ 8 ms ✅ |
 
-`fenceMs` 0.60 ms 是空 submit 的底噪，已經從每個 pass 扣掉。
+`fenceMs` 0.86 ms 是空 submit 的底噪，已經從每個 pass 扣掉。
+（前一版報告是 6 個 pass／1.262 ms；minimap 只花 0.012 ms，因為它只畫 250×250 的視窗。）
 
-**判讀**：GPU 只吃掉預算的 16%（1.26 / 8 ms），瓶頸其實是 C1 那 6.5 ms 裡的 CPU 端
-（物理 240 Hz 固定步、預測 150 幀、執行緒外的 `writeBuffer` 與 submit 呼叫）。
+**判讀**：GPU 只吃掉預算的 15%（1.23 / 8 ms），瓶頸其實是 C1 那 5.6 ms 裡的 CPU 端
+（物理 240 Hz 固定步 0.40 ms、預測 150 幀、`writeBuffer` 與 submit 呼叫）。
 所以降載階梯（計畫 §2.7）第一刀該砍的是 `?grid=`（網格頂點數）與星雲 octave，
-而不是 bloom；两者都是 bg pass 的成員，而 bg pass 是六者中唯一超過 0.5 ms 的。
+而不是 bloom；兩者都是 bg pass 的成員，而 bg pass 是七者中唯一超過 0.5 ms 的。
 
 ## 重現指令
 
 ```
 cd C:\project_02
-node orbit\tools\shoot.js --size 1920x1200 --scale 0.5 --perf 6 --nolimit --out _orbit_perf
-node orbit\tools\shoot.js --size 1920x1200 --scale 0.3 --frames 1 --passes 12 --copies 12 --out _orbit_c3
+node orbit\tools\perfsum.js                                          # C1 + C2 + C3 一次跑完
+node orbit\tools\shoot.js --size 1920x1200 --scale 0.4 --perf 10 --nolimit --out _orbit_perf
+node orbit\tools\shoot.js --size 1920x1200 --scale 0.4 --perf 2 --nolimit --out _orbit_perf2
 node orbit\tools\dbg.js --args "?noinfo=1" --eval "JSON.stringify(__game.getStats())"
 ```
