@@ -52,6 +52,67 @@ function regionStats(file, f) {
   return { mean, sd: Math.sqrt(Math.max(0, s2 / n - mean * mean)), edge: 2 * e / Math.max(1, eN) };
 }
 
+// Where two frames of the same scene differ, that difference is exactly what the feature
+// added. Comparing the absolute statistics of a region instead also passes on any bright
+// scene content that happens to sit inside the box (it did, for the minimap).
+function regionDiff(fileA, fileB, f) {
+  const a = decode(fileA), b = decode(fileB);
+  const x0 = Math.floor(f[0] * a.w), x1 = Math.ceil(f[2] * a.w);
+  const y0 = Math.floor(f[1] * a.h), y1 = Math.ceil(f[3] * a.h);
+  const lum = (im, o) => (0.2126 * im.data[o] + 0.7152 * im.data[o + 1] + 0.0722 * im.data[o + 2]) / 255;
+  let n = 0, s = 0, s2 = 0, e = 0, eN = 0, changed = 0, peak = 0;
+  for (let y = y0; y < y1; y++) {
+    for (let x = x0; x < x1; x++) {
+      const d = Math.abs(lum(a, (y * a.w + x) * a.ch) - lum(b, (y * b.w + x) * b.ch));
+      n++; s += d; s2 += d * d;
+      if (d > 0.05) changed++;
+      if (d > peak) peak = d;
+      if (x + 1 < x1 && y + 1 < y1) {
+        const dR = Math.abs(lum(a, (y * a.w + x + 1) * a.ch) - lum(b, (y * b.w + x + 1) * b.ch));
+        const dD = Math.abs(lum(a, ((y + 1) * a.w + x) * a.ch) - lum(b, ((y + 1) * b.w + x) * b.ch));
+        e += Math.abs(d - dR) + Math.abs(d - dD);
+        eN++;
+      }
+    }
+  }
+  const mean = s / n;
+  return { mean, sd: Math.sqrt(Math.max(0, s2 / n - mean * mean)), edge: 2 * e / Math.max(1, eN), pct: changed / n, peak };
+}
+
+// Brightest-pixel centroid inside a box: turns a world position into "where the GPU
+// actually put it", which is the only way to catch a screen-space convention mistake.
+function brightCentroid(file, f, thresh) {
+  const im = decode(file);
+  const x0 = Math.floor(f[0] * im.w), x1 = Math.ceil(f[2] * im.w);
+  const y0 = Math.floor(f[1] * im.h), y1 = Math.ceil(f[3] * im.h);
+  const lum = (o) => (0.2126 * im.data[o] + 0.7152 * im.data[o + 1] + 0.0722 * im.data[o + 2]) / 255;
+  let sx = 0, sy = 0, w = 0, peak = 0;
+  for (let y = y0; y < y1; y++) {
+    for (let x = x0; x < x1; x++) {
+      const l = lum((y * im.w + x) * im.ch);
+      if (l >= thresh) { sx += x * l; sy += y * l; w += l; }
+      if (l > peak) peak = l;
+    }
+  }
+  return w ? { x: sx / w, y: sy / w, px: w, peak } : { x: -1, y: -1, px: 0, peak };
+}
+
+// Band statistics for a horizontal strip (fractions of the height). `stars` counts
+// pixels bright enough to be a resolved point source rather than nebulosity.
+function bandStats(file, y0f, y1f, starLuma) {
+  const im = decode(file);
+  const y0 = Math.floor(y0f * im.h), y1 = Math.ceil(y1f * im.h);
+  const lum = (o) => (0.2126 * im.data[o] + 0.7152 * im.data[o + 1] + 0.0722 * im.data[o + 2]) / 255;
+  let n = 0, s = 0, s2 = 0, stars = 0;
+  for (let y = y0; y < y1; y++) for (let x = 0; x < im.w; x++) {
+    const l = lum((y * im.w + x) * im.ch);
+    n++; s += l; s2 += l * l;
+    if (l > (starLuma === undefined ? 0.45 : starLuma)) stars++;
+  }
+  const mean = s / n;
+  return { mean, sd: Math.sqrt(Math.max(0, s2 / n - mean * mean)), stars, n };
+}
+
 // B12: the camera may change what is drawn, never where the probe goes.
 const CAM_SEP_SCRIPT = `(function () {
   const cams = [[-0.55, 0.55, 26], [-2.10, 1.20, 15], [-2.90, -0.20, 32]];
@@ -77,6 +138,20 @@ const CAM_SEP_SCRIPT = `(function () {
                           screen: shots, head: sigs[0].slice(0, 46) });
 })()`;
 
+// The same gesture in any window: the drag is expressed as a fraction of the view height.
+const dragFracScript = (fx, fy) => `(function () {
+  __game.setLevel(1); __game.retry(); __game.resetCam(); __game.hideOverlay();
+  const c = document.querySelector('canvas'), r = c.getBoundingClientRect();
+  const cx = r.width * 0.5, cy = r.height * 0.5;
+  const at = (x, y) => ({ bubbles: true, cancelable: true, pointerId: 1, pointerType: 'mouse',
+    button: 0, buttons: 1, clientX: r.left + x, clientY: r.top + y });
+  c.dispatchEvent(new PointerEvent('pointerdown', at(cx, cy)));
+  c.dispatchEvent(new PointerEvent('pointermove', at(cx + ${fx} * r.height, cy + ${fy} * r.height)));
+  c.dispatchEvent(new PointerEvent('pointerup', at(cx + ${fx} * r.height, cy + ${fy} * r.height)));
+  const s = __game.getStats();
+  return JSON.stringify([s.state, s.speed, s.vx, s.vy, s.vz, r.width, r.height]);
+})()`;
+
 async function run(add, opts) {
   opts = opts || {};
   const OUT = opts.out || path.join(ROOT, '_test');
@@ -94,6 +169,7 @@ async function run(add, opts) {
   const vy = best.sp * Math.sin(best.el);
 
   const b = await launch({ width: W, height: H, dsf: 1, budgetMs: 240000, budgetLabel: 'tests/browser.js' });
+  let smallDrag = null;                       // read again after this page is closed (B20)
   try {
     await b.open(FILE + '?noinfo=1', 700);
     let ready = false, info = null;
@@ -254,14 +330,16 @@ async function run(add, opts) {
     await b.eval('__game.layers.mini = false;');
     await sleep(400);
     await b.screenshot(path.join(OUT, 'mini-off.png'), 'png');
-    const on = regionStats(path.join(OUT, 'mini-on.png'), box);
+    const diff = regionDiff(path.join(OUT, 'mini-on.png'), path.join(OUT, 'mini-off.png'), box);
     const off = regionStats(path.join(OUT, 'mini-off.png'), box);
     await b.eval('__game.layers.mini = true;');
     add('B15 the minimap draws a structured radar in its own rectangle',
-        on.sd > 0.04 && on.edge > off.edge * 2 && rect[0] > W * 0.5 && rect[1] > H * 0.5,
-        'radar box ' + rect.join(',') + ' at ' + W + 'x' + H + ' (bottom-right); with map sd=' +
-        on.sd.toFixed(3) + ' edge=' + on.edge.toFixed(3) + ', without sd=' + off.sd.toFixed(3) +
-        ' edge=' + off.edge.toFixed(3));
+        diff.pct > 0.15 && diff.edge > 0.02 && diff.peak > 0.15 &&
+        rect[0] > W * 0.5 && rect[1] > H * 0.5,
+        'radar box ' + rect.join(',') + ' at ' + W + 'x' + H + ' (bottom-right): on/off diff covers ' +
+        (100 * diff.pct).toFixed(1) + '% of the box, sd=' + diff.sd.toFixed(3) + ' edge=' +
+        diff.edge.toFixed(3) + ' peak=' + diff.peak.toFixed(3) + ' (scene without it: sd=' +
+        off.sd.toFixed(3) + ')');
 
     // B16 the pointer path itself: everything above launches through __game, so without
     //     this the drag-to-aim wiring (and its camera-plane projection) is untested.
@@ -275,18 +353,30 @@ async function run(add, opts) {
       c.dispatchEvent(new PointerEvent('pointermove', at(cx + ${dx}, cy + ${dy})));
       c.dispatchEvent(new PointerEvent('pointerup', at(cx + ${dx}, cy + ${dy})));
       const s = __game.getStats();
-      return JSON.stringify([s.state, s.vx, s.vy, s.vz, s.speed]);
+      // Where the launch actually points on screen: the aim must read as a slingshot on
+      // both axes, so the projected velocity has to run against the drag vector.
+      const p0 = __game.project(s.x, s.y, s.z);
+      const p1 = __game.project(s.x + s.vx, s.y + s.vy, s.z + s.vz);
+      return JSON.stringify([s.state, s.vx, s.vy, s.vz, s.speed,
+                             p1.x - p0.x, p1.y - p0.y]);
     })()`;
     const d1 = JSON.parse(await b.eval(dragScript(-150, -60)));
     const d2 = JSON.parse(await b.eval(dragScript(150, 60)));
     const d3 = JSON.parse(await b.eval(dragScript(-60, -24)));
     const dot = (a, c) => (a[1] * c[1] + a[2] * c[2] + a[3] * c[3]) / Math.max(1e-9, a[4] * c[4]);
-    add('B16 dragging the mouse aims and launches (direction follows the drag)',
+    // cosine between the drag on screen and the launch direction on screen (a bow is negative)
+    const onScreen = (d, dx, dy) => {
+      const l = Math.hypot(d[5], d[6]) * Math.hypot(dx, dy);
+      return l > 1e-9 ? (d[5] * dx + d[6] * dy) / l : 1;
+    };
+    const sc1 = onScreen(d1, -150, -60), sc2 = onScreen(d2, 150, 60);
+    add('B16 dragging the mouse launches slingshot-style: opposite the drag on screen',
         d1[0] === 'FLYING' && d1[4] > 0.2 && d2[0] === 'FLYING' && dot(d1, d2) < -0.9 &&
-        d3[0] === 'FLYING' && d3[4] > 0.2 && d3[4] < 0.6 * d1[4],
-        '|v| = ' + d1[4].toFixed(3) + ' for a 161 px drag vs ' + d3[4].toFixed(3) +
-        ' at 65 px (ratio ' + (d3[4] / d1[4]).toFixed(2) + ', drag ratio 0.40) and the reversed ' +
-        'drag gives cos = ' + dot(d1, d2).toFixed(3) + '; v1 = (' + d1[1].toFixed(2) + ', ' +
+        d3[0] === 'FLYING' && d3[4] > 0.2 && d3[4] < 0.6 * d1[4] && sc1 < -0.5 && sc2 < -0.5,
+        'on screen the launch runs against the drag at cos = ' + sc1.toFixed(2) + ' / ' + sc2.toFixed(2) +
+        '; |v| = ' + d1[4].toFixed(3) + ' for a 161 px drag vs ' + d3[4].toFixed(3) +
+        ' at 65 px (ratio ' + (d3[4] / d1[4]).toFixed(2) + ', drag ratio 0.40); the reversed drag ' +
+        'gives cos = ' + dot(d1, d2).toFixed(3) + '; v1 = (' + d1[1].toFixed(2) + ', ' +
         d1[2].toFixed(2) + ', ' + d1[3].toFixed(2) + ')');
 
     // B17 a real Space keydown/keyup pair (not __game.setSpace) starts and releases the rewind.
@@ -301,7 +391,75 @@ async function run(add, opts) {
         kDown[0] === 'REWIND' && kDown[1] > 0 && kUp !== 'REWIND',
         'keydown -> ' + kDown[0] + ' (' + kDown[1].toFixed(2) + ' s reversed), keyup -> ' + kUp);
 
-    // B7 nothing complained.
+    // B18 does the GPU put the probe where the maths says? Compares project() with the
+    //     brightest blob in the frame. This is the only check that pins the screen-space
+    //     conventions (WebGPU is y-down) - a pass that mirrors the image is otherwise
+    //     invisible to every other assertion here, and it mirrors aim input too.
+    await b.eval('__game.hud(false); __game.layers.forecast = false; __game.layers.bg = false;' +
+                 ' __game.layers.grid = false; __game.setLevel(1); __game.retry(); __game.resetCam(); __game.hideOverlay();');
+    await sleep(450);
+    const mark = JSON.parse(await b.eval(`(function () {
+      const s = __game.getStats(), p = __game.project(s.x, s.y, s.z);
+      const r = __game.miniRect();
+      return JSON.stringify({ px: p.x, py: p.y, w: __game.info.size[0], h: __game.info.size[1],
+                              mini: [r[0], r[1], r[2], r[3]] });
+    })()`));
+    await b.screenshot(path.join(OUT, 'marker.png'), 'png');
+    const half = 28, Wm = mark.w, Hm = mark.h;
+    const near = [(mark.px - half) / Wm, (mark.py - half) / Hm, (mark.px + half) / Wm, (mark.py + half) / Hm];
+    const mirr = [(mark.px - half) / Wm, (Hm - mark.py - half) / Hm, (mark.px + half) / Wm, (Hm - mark.py + half) / Hm];
+    const cNear = brightCentroid(path.join(OUT, 'marker.png'), near, 0.75);
+    const cMirr = brightCentroid(path.join(OUT, 'marker.png'), mirr, 0.75);
+    const miss = Math.hypot(cNear.x - mark.px, cNear.y - mark.py);
+    add('B18 sprites are drawn where project() says (screen space is not mirrored)',
+        mark.px > 0.08 * Wm && mark.px < 0.92 * Wm && mark.py > 0.08 * Hm && mark.py < 0.92 * Hm &&
+        cNear.px > 0 && miss <= 8 && cNear.px > 3 * cMirr.px,
+        'projected probe (' + mark.px.toFixed(1) + ',' + mark.py.toFixed(1) + ') vs the lit centroid (' +
+        cNear.x.toFixed(1) + ',' + cNear.y.toFixed(1) + '), off by ' + miss.toFixed(1) +
+        ' px; lit mass ' + cNear.px.toFixed(0) + ' there vs ' + cMirr.px.toFixed(0) +
+        ' in the y-mirrored box (peaks ' + cNear.peak.toFixed(3) + '/' + cMirr.peak.toFixed(3) +
+        '; a flip would put the marker at y=' + (Hm - mark.py).toFixed(1) + ')');
+    await b.eval('(__game.layers.bg = true, __game.layers.grid = true, __game.layers.forecast = true, true)');
+
+    // B19 the fixed step must not retime the game: 1.2 s of wall clock is 1.2 s of sim.
+    const clock = JSON.parse(await b.eval(`(function () {
+      __game.setLevel(1); __game.retry();
+      __game.launch(${vx.toFixed(6)}, 0, ${vz.toFixed(6)});
+      const t0 = performance.now(), f0 = __game.getStats().frame, s0 = __game.getStats().simTime;
+      return new Promise(res => setTimeout(() => {
+        const st = __game.getStats();
+        res(JSON.stringify({ wall: (performance.now() - t0) / 1000, sim: st.simTime - s0,
+                             frames: st.frame - f0, state: st.state }));
+      }, 1200));
+    })()`));
+    const ratio = clock.sim / clock.wall;
+    add('B19 simulation time tracks wall clock at any refresh rate',
+        clock.state === 'FLYING' && clock.frames >= 20 && ratio > 0.95 && ratio < 1.05,
+        clock.frames.toFixed(0) + ' frames in ' + clock.wall.toFixed(3) + ' s (' +
+        (clock.frames / clock.wall).toFixed(1) + ' fps) advanced simTime by ' + clock.sim.toFixed(3) +
+        ' s = ' + ratio.toFixed(3) + 'x realtime');
+    await b.eval('__game.hud(true); __game.layers.forecast = true;');
+
+    // B21 the sky has to be an actual starfield. The layer was statistically empty for
+    //     most of the project (dots sized in cell units vanish at 160 px/cell) and every
+    //     whole-frame statistic still looked fine, because the grid and the glows carry
+    //     the mean. So the background is measured alone, in the strip above the horizon.
+    await b.eval('(__game.hud(false), __game.layers.grid = false, __game.layers.glow = false,' +
+                 ' __game.layers.bloom = false, __game.layers.mini = false,' +
+                 ' __game.layers.trail = false, __game.layers.forecast = false, true)');
+    await sleep(320);
+    await b.screenshot(path.join(OUT, 'sky.png'), 'png');
+    const sky = bandStats(path.join(OUT, 'sky.png'), 0, 0.42);
+    await b.eval('(__game.layers.grid = true, __game.layers.glow = true, __game.layers.bloom = true,' +
+                 ' __game.layers.mini = true, __game.layers.trail = true, true)');
+    // Gates are set where the broken build landed (whole-layer sd 0.072, a couple of
+    // visible dots) so a regression to cell-sized dots turns this red again.
+    add('B21 the background layer draws a real starfield, not an empty wash',
+        sky.sd >= 0.08 && sky.stars >= 400 && sky.mean > 0.02 && sky.mean < 0.4,
+        'sky strip (top 42%, bg layer only) mean=' + sky.mean.toFixed(4) + ' sd=' + sky.sd.toFixed(3) +
+        ', ' + sky.stars + ' resolved points (pixels above l=0.45) of ' + sky.n);
+
+    smallDrag = JSON.parse(await b.eval(dragFracScript(-0.19, -0.07)));
     add('B7 no console errors or page exceptions', b.errors.length === 0,
         b.errors.length ? b.errors.join(' | ').slice(0, 300) : '0 errors');
     const gpu = JSON.parse(await b.eval('JSON.stringify(__game.errors)'));
@@ -312,6 +470,26 @@ async function run(add, opts) {
     if (process.env.ORBIT_TEST_KEEP !== '1') {
       try { fs.rmSync(OUT, { recursive: true, force: true }); } catch (e) { /* locked by another run */ }
     }
+  }
+
+  // B20 the same gesture must deliver the same launch speed in any window. This needs a
+  //     second page at a different size; the pixel drag lengths differ by 1.8x on purpose.
+  const b2 = await launch({ width: 1440, height: 900, dsf: 1, budgetMs: 90000, budgetLabel: 'tests/browser.js#2' });
+  try {
+    await b2.open(FILE + '?noinfo=1', 700);
+    await b2.waitFor('__game && __game.ready', 60000);
+    const bigDrag = JSON.parse(await b2.eval(dragFracScript(-0.19, -0.07)));
+    const cos = (smallDrag[2] * bigDrag[2] + smallDrag[3] * bigDrag[3] + smallDrag[4] * bigDrag[4]) /
+                Math.max(1e-9, smallDrag[1] * bigDrag[1]);
+    add('B20 the same drag delivers the same launch speed in any window size',
+        smallDrag[0] === 'FLYING' && bigDrag[0] === 'FLYING' &&
+        Math.abs(smallDrag[1] - bigDrag[1]) < 1e-3 && cos > 0.9999,
+        '|v| = ' + smallDrag[1].toFixed(4) + ' in a ' + smallDrag[5] + 'x' + smallDrag[6] +
+        ' window (drag ' + (0.19 * smallDrag[6]).toFixed(0) + 'x' + (0.07 * smallDrag[6]).toFixed(0) +
+        ' px) vs ' + bigDrag[1].toFixed(4) + ' in a ' + bigDrag[5] + 'x' + bigDrag[6] + ' window (drag ' +
+        (0.19 * bigDrag[6]).toFixed(0) + 'x' + (0.07 * bigDrag[6]).toFixed(0) + ' px), cos = ' + cos.toFixed(5));
+  } finally {
+    await b2.close();
   }
 }
 

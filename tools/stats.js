@@ -44,7 +44,9 @@ function stats(file, y0f, y1f) {
   const b = await launch({ width: W, height: H, dsf: 1,
     budgetMs: (45 + FRAMES.length * 8) * 1000, budgetLabel: 'stats.js' });
   try {
-    await b.open(FILE + '?noinfo=1', 900);
+    // --hide grid,glow,... isolates one layer (e.g. "is the sky actually drawn?").
+    const hide = one('--hide', '');
+    await b.open(FILE + '?noinfo=1' + (hide ? '&hide=' + hide : ''), 900);
     await b.waitFor('__game && __game.ready', 60000);
     await b.eval('__game.hideOverlay && __game.hideOverlay();');
     const label = path.basename(FILE);

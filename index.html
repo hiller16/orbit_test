@@ -172,7 +172,8 @@ const CFG = {
   hud: Q.get('hud') !== '0', noinfo: Q.get('noinfo') === '1', perf: Q.get('perf') === '1',
   mini: Q.get('mini') !== '0',
   hide: (Q.get('hide') || '').split(',').filter(s => s),
-  frame: Q.get('frame') || '', maxSpeed: num('vmax', 4.6), gain: num('gain', 0.021),
+  frame: Q.get('frame') || '', maxSpeed: num('vmax', 4.6),
+  gain: Math.max(0.08, Math.min(1.5, num('gain', 0.34))),   // view heights of drag to full power
   energy: num('energy', 100), rewindGain: num('rewindGain', 1.6)
 };
 const camParam = (Q.get('cam') || '').split(',').map(Number);
@@ -602,11 +603,15 @@ fn viewZ(m : mat4x4<f32>, p : vec3<f32>) -> f32 {
 
 struct VSOut { @builtin(position) pos : vec4<f32>, @location(0) uv : vec2<f32> };
 
+// WebGPU framebuffers are y-down: NDC y = +1 lands on texture row 0, and v = 0 is row 0.
+// So the sampling uv of a fullscreen triangle is (x*0.5+0.5, 0.5 - y*0.5). Getting this
+// wrong does not look wrong inside one pass - it mirrors the image once per pass, which
+// only shows up as an upside-down composite and bloom drawn at the mirrored position.
 @vertex fn vsFull(@builtin(vertex_index) vi : u32) -> VSOut {
   var p = array<vec2<f32>, 3>(vec2<f32>(-1.0, -1.0), vec2<f32>(3.0, -1.0), vec2<f32>(-1.0, 3.0));
   var o : VSOut;
   o.pos = vec4<f32>(p[vi], 0.0, 1.0);
-  o.uv = p[vi] * 0.5 + 0.5;
+  o.uv = vec2<f32>(p[vi].x * 0.5 + 0.5, 0.5 - p[vi].y * 0.5);
   return o;
 }
 
@@ -639,23 +644,31 @@ struct Field { well : array<vec4<f32>, 4>, pars : vec4<f32>, pars2 : vec4<f32> }
 SH.bg = SH.common + `
 @group(0) @binding(1) var<uniform> field : Field;
 
-fn starLayer(dir : vec3<f32>, scale : f32, thresh : f32, sharp : f32) -> vec3<f32> {
+// Stars are points, so their size must follow the pixel footprint instead of a fixed
+// fraction of a cell: the old sharp-in-cell-units dots were ~1/26 of a 160 px cell, so
+// the whole layer was statistically invisible (bg-only mean 0.049, sd 0.072, 56% black).
+// The azimuth wraps at atan2 = +/-pi, so the cell index is folded back into the grid -
+// otherwise a one-cell-wide band of missing stars shows up as a straight edge in the sky.
+fn starLayer(dir : vec3<f32>, scale : f32, thresh : f32, px : f32, gain : f32) -> vec3<f32> {
   let sph = vec2<f32>(atan2(dir.z, dir.x) * 0.15915494 + 0.5,
                       asin(clamp(dir.y, -1.0, 1.0)) * 0.31830989 + 0.5);
   let g = sph * scale;
   let cell = floor(g);
+  let fw = max(max(fwidth(g.x), fwidth(g.y)), 1e-5);
+  let rad2 = fw * fw * px * px * 0.6;
   var acc = vec3<f32>(0.0);
   for (var j = -1; j <= 1; j = j + 1) {
     for (var i = -1; i <= 1; i = i + 1) {
       let cc = cell + vec2<f32>(f32(i), f32(j));
-      let h = hash21(cc + vec2<f32>(scale, -scale));
+      let u = (cc.x / scale) - floor(cc.x / scale);
+      let w = vec2<f32>(u * scale, cc.y);
+      let h = hash21(w + vec2<f32>(scale, -scale));
       if (h > thresh) {
-        let off = vec2<f32>(hash21(cc * 1.7 + 3.1), hash21(cc * 2.3 + 7.9));
+        let off = vec2<f32>(hash21(w * 1.7 + 3.1), hash21(w * 2.3 + 7.9));
         let d = length(g - cc - 0.35 - 0.45 * off);
-        var b = max(0.0, 1.0 - d * sharp);
-        b = b * b * b;
-        let tint = mix(vec3<f32>(0.55, 0.85, 1.0), vec3<f32>(1.0, 0.60, 0.95), hash21(cc * 3.7));
-        acc += tint * b * (0.35 + 1.5 * h);
+        let b = exp(-(d * d) / rad2);
+        let tint = mix(vec3<f32>(0.55, 0.85, 1.0), vec3<f32>(1.0, 0.60, 0.95), hash21(w * 3.7));
+        acc += tint * b * (0.35 + 1.5 * h) * gain;
       }
     }
   }
@@ -663,7 +676,8 @@ fn starLayer(dir : vec3<f32>, scale : f32, thresh : f32, sharp : f32) -> vec3<f3
 }
 
 @fragment fn fsBg(in : VSOut) -> @location(0) vec4<f32> {
-  let uv = in.uv * 2.0 - 1.0;
+  // in.uv follows the texture convention (v grows downwards); the ray needs screen space.
+  let uv = vec2<f32>(in.uv.x * 2.0 - 1.0, 1.0 - in.uv.y * 2.0);
   let dir = normalize(cam.fwd.xyz + cam.right.xyz * (uv.x * cam.right.w) + cam.up.xyz * uv.y);
   let ang = atan2(dir.z, dir.x);
   let neb = fbm(vec2<f32>(ang * 1.9, dir.y * 3.1) + 0.35);
@@ -674,9 +688,9 @@ fn starLayer(dir : vec3<f32>, scale : f32, thresh : f32, sharp : f32) -> vec3<f3
   col += mix(vec3<f32>(0.02, 0.11, 0.22), vec3<f32>(0.22, 0.03, 0.17), neb) * n1 * 0.60;
   let n2 = pow(max(neb2 - 0.52, 0.0) * 2.08, 1.55);
   col += vec3<f32>(0.02, 0.12, 0.14) * n2 * 0.32;
-  col += starLayer(dir, 26.0, 0.977, 26.0) * 0.70;
-  col += starLayer(dir, 52.0, 0.983, 32.0) * 0.42;
-  col += starLayer(dir, 104.0, 0.988, 40.0) * 0.22;
+  col += starLayer(dir, 130.0, 0.986, 2.1, 1.70);
+  col += starLayer(dir, 280.0, 0.972, 1.3, 0.70);
+  col += starLayer(dir, 560.0, 0.940, 0.85, 0.22);
   var pot = 0.0;
   for (var i = 0; i < 4; i = i + 1) {
     let s = field.well[i];
@@ -930,7 +944,7 @@ struct VSOut { @builtin(position) pos : vec4<f32>, @location(0) uv : vec2<f32> }
   var p = array<vec2<f32>, 3>(vec2<f32>(-1.0, -1.0), vec2<f32>(3.0, -1.0), vec2<f32>(-1.0, 3.0));
   var o : VSOut;
   o.pos = vec4<f32>(p[vi], 0.0, 1.0);
-  o.uv = p[vi] * 0.5 + 0.5;
+  o.uv = vec2<f32>(p[vi].x * 0.5 + 0.5, 0.5 - p[vi].y * 0.5);   // WebGPU: y-down, see SH.common
   return o;
 }
 
@@ -1157,6 +1171,7 @@ async function initGPU() {
 const G = {
   state: 'AIMING', level: 0, levelDef: LEVELS[0], world: null, goal: LEVELS[0].goal,
   s: new Float64Array(6), simTime: 0, fuel: CFG.energy, shots: 0, jumps: 0,
+  acc: 0,                                  // physics time debt (fixed step, any refresh rate)
   rewindSec: 0, flightTime: 0, paused: false, freeze: false, hudOn: CFG.hud,
   elev: 0, drain: 1, movingSrc: false,
   layers: { grid: true, bg: true, glow: true, bloom: true, trail: true, forecast: true, mini: CFG.mini }
@@ -1246,7 +1261,7 @@ function resetProbe() {
   G.s[0] = L.start[0]; G.s[1] = L.start[1]; G.s[2] = L.start[2];
   G.s[3] = G.s[4] = G.s[5] = 0;
   G.state = 'AIMING'; G.simTime = 0; G.fuel = CFG.energy; G.jumps = 0;
-  G.flightTime = 0; G.rewindSec = 0;
+  G.flightTime = 0; G.rewindSec = 0; G.acc = 0;
   ring.clear(); trail.head = 0; trail.count = 0; fxA.n = 0;
   hideResult();
   setMsg('drag with the left mouse button \u2014 release to launch');
@@ -1286,13 +1301,14 @@ function win() {
   showResult();
 }
 function endRewind(atStart) {
+  G.acc = 0;                                 // do not carry rewind debt into forward flight
   if (atStart || ring.count === 0) { G.state = 'AIMING'; resetProbe(); }
   else G.state = 'FLYING';
 }
 function launch(vx, vy, vz) {
   G.s[3] = vx; G.s[4] = vy; G.s[5] = vz;
   G.state = 'FLYING'; G.simTime = 0; G.fuel = CFG.energy; G.shots++;
-  G.jumps = 0; G.rewindSec = 0; G.flightTime = 0; evOut[0] = 0;
+  G.jumps = 0; G.rewindSec = 0; G.flightTime = 0; G.acc = 0; evOut[0] = 0;
   ring.clear(); trail.head = 0; trail.count = 0; fxA.n = 0;
   addTrailPoint(G.s[0], G.s[1], G.s[2], 0);
   ring.push(G.s, 0, PHYS.energy(G.world, 0, G.s), G.fuel, trail.head, 0, 0, trail.count, 0);
@@ -1316,12 +1332,19 @@ function fastForward(steps) {
     if (G.fuel <= 0) { crash('time-energy exhausted'); break; }
   }
 }
+// Fixed 240 Hz physics step, but the number of steps is taken out of a time debt instead
+// of being rounded from the frame time: rounding dt/h silently retimes the whole game per
+// refresh rate (measured: 0.74x at 180 Hz, 1.2x at 144 Hz, 0.69x at 165 Hz).
+const MAX_CATCHUP = 8;
 function stepPhysics(dt) {
   if (G.freeze || G.paused) return;
   const h = CFG.dt;
+  G.acc += dt;
+  if (G.acc > MAX_CATCHUP * h) G.acc = MAX_CATCHUP * h;
   if (G.state === 'REWIND') {
     const rate = keys.shift ? 3 : 1;
-    let n = Math.max(1, Math.round(dt / h)) * rate;
+    let n = Math.floor(G.acc * rate / h);
+    G.acc -= n * h / rate;
     while (n-- > 0) {
       const o = ring.pop(G.s);
       if (o < 0) { endRewind(true); return; }
@@ -1336,8 +1359,8 @@ function stepPhysics(dt) {
     return;
   }
   if (G.state !== 'FLYING') return;
-  let steps = Math.round(dt / h);
-  if (steps > 8) steps = 8;
+  let steps = Math.floor(G.acc / h);
+  G.acc -= steps * h;
   for (let i = 0; i < steps; i++) {
     const ev = PHYS.stepWithEvents(G.world, G.s, G.simTime, h, CFG.integ, evOut);
     G.simTime += h; G.flightTime += h; G.fuel -= G.drain * h;
@@ -1359,14 +1382,17 @@ function aimVelocity(out, realDrag) {
     out[0] = scriptedV[0]; out[1] = scriptedV[1]; out[2] = scriptedV[2];
     return Math.hypot(scriptedV[0], scriptedV[1], scriptedV[2]);
   }
-  const tan = Math.tan(CFG.fov * 0.5);
-  const perPx = (2 * cam.dist * tan) / R.h;
-  const sx = -(aim.x1 - aim.x0), sy = (aim.y1 - aim.y0);
+  // Both axes are bow-style: pulling back-left-down fires forward-up-right. A screen pixel
+  // grows downwards, so the vertical drag is negated exactly like the horizontal one.
+  const sx = -(aim.x1 - aim.x0), sy = -(aim.y1 - aim.y0);
   let wx = cam.rx * sx + cam.ux * sy;
   let wy = cam.ry * sx + cam.uy * sy;
   let wz = cam.rz * sx + cam.uz * sy;
-  const dragLen = Math.hypot(sx, sy) / (0.34 * R.h);
-  const mag = Math.min(dragLen, 1) * CFG.maxSpeed * Math.sqrt(perPx * 26);
+  // Power is a fraction of the view height and nothing else. Multiplying by a
+  // world-units-per-pixel factor as well (the tempting "physical" choice) makes the same
+  // drag mean 4.42 m/s in a 500 px window and 3.00 m/s in a 1080 px one.
+  const dragLen = Math.hypot(sx, sy) / (CFG.gain * R.h);
+  const mag = Math.min(dragLen, 1) * CFG.maxSpeed;
   const hl = Math.hypot(wx, wz);
   if (hl < 1e-6) { out[0] = out[1] = out[2] = 0; return mag; }
   const ce = Math.cos(G.elev), se = Math.sin(G.elev);
@@ -1967,7 +1993,9 @@ const heapMB = () => (performance.memory ? performance.memory.usedJSHeapSize / 1
 let heapAtStart = 0;
 function frameStep(dt) {
   if (keys.space) {
-    if (G.state === 'FLYING' || G.state === 'CRASHED') { G.state = 'REWIND'; beginTrailRewind(); }
+    if (G.state === 'FLYING' || G.state === 'CRASHED') {
+      G.state = 'REWIND'; G.acc = 0; beginTrailRewind();
+    }
   } else if (G.state === 'REWIND') endRewind(false);
   const t0 = performance.now();
   stepPhysics(dt);

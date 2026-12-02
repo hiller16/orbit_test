@@ -12,7 +12,7 @@
 
 | 按鍵 | 作用 |
 |---|---|
-| **左鍵拖曳 → 放開** | 瞄準並發射（拖越遠越快；發射前即時畫出 150 幀的 RK4 預測虛線） |
+| **左鍵拖曳 → 放開** | 瞄準並發射。**彈弓式**：往後拉，探測器朝反方向飛出（兩個軸都一樣）；拖越遠越快，力道以「視窗高度的比例」計算，所以換解析度或縮放視窗都不會改變手感。發射前即時畫出 150 幀的 RK4 預測虛線 |
 | **SPACE（按住）** | 時間逆流，沿環形緩衝的精確歷史倒退，時間能量同步回收 |
 | **Shift + SPACE** | 3× 逆流速度 |
 | **右鍵拖曳** | 繞著焦點轉視角；**滾輪**縮放；**F** 解除／恢復跟隨；**C** 重置相機 |
@@ -36,6 +36,8 @@
 
 * **RK4 固定步（240 Hz）**：3D 傾斜軌道跑 20 週期的能量漂移 **6.15e-12**、
   角動量漂移 **7.19e-13**（同條件 Euler 各為 3.58e-1／1.88e-1，遠心點漂 +68%）。
+  步進用時間債務（accumulator）對齊牆鐘，所以**模擬速度和螢幕更新率無關**
+  （180 fps 實測 1.003× realtime；沒做 accumulator 前是 0.752×）。
 * **連續碰撞檢測（CCD）**：線段–球（恆星／目標）、線段–定向圓盤（蟲洞口），
   取最早命中並在同一步內遞迴分段（最多 3 段），單步走 14 倍星半徑也不穿隧。
 * **環形緩衝快照**：4096 步 ×（8 doubles + 8 floats）預配置，存位置／速度／`simTime`／能量／
@@ -63,19 +65,20 @@
 | `frame` | — | `0..5`：直接跳到某個 critic 幀（每個自帶相機角度與腳本飛行） |
 | `cam` | — | `yaw,pitch,dist` 固定相機 |
 | `energy` / `rewindGain` | 100 / 1.6 | 時間能量總量／逆流回收倍率 |
-| `vmax` / `gain` | 4.6 / 0.021 | 最大發射速率／拖曳→速率增益 |
+| `vmax` / `gain` | 4.6 / 0.34 | 最大發射速率／「拉滿」需要的視窗高度比例（0.34 = 拖 34% 視窗高度即滿力） |
 | `dpr` / `seed` | 1 / 1 | devicePixelRatio 上限／星野種子 |
 | `hud` | 1 | `0` 隱藏 HUD；`noinfo=1` 不顯示資訊列；`perf=1` 開啟量測 |
 
 ## 開發指令（在 `C:\project_02`）
 
 ```
-npm.cmd test                                        # 全部驗收：靜態 + 物理 A1–A9 + 瀏覽器 B3–B17
+npm.cmd test                                        # 全部驗收：靜態 + 物理 A1–A9 + 瀏覽器 B3–B21
 node orbit\tests\physics.js                         # 只跑物理（Node，不需瀏覽器）
 node orbit\tests\browser.js                         # 只跑瀏覽器（無頭 Edge + 真 GPU）
 node tools\check.js orbit\index.html                # 語法 + 自含檢查 + raw/min/gzip
 node orbit\tools\shoot.js --size 1280x800 --scale 0.6 --out _shots     # 6 張 critic 幀
 node orbit\tools\stats.js --band 0.0-0.45 --band 0.62-1.0   # 亮度／對比／近黑占比，不用看圖
+node orbit\tools\stats.js --frames 0 --hide grid,glow,trail,forecast,mini,bloom  # 隔開單一層
 node orbit\tools\perfsum.js                         # 幀時間＋heap＋每 pass GPU 時間，一頁彙總
 node orbit\tools\shoot.js --size 1920x1200 --scale 0.4 --perf 10 --nolimit  # 只量幀時間／heap
 node orbit\tools\shoot.js --size 1920x1200 --passes 8 --copies 12            # 只量 per-pass GPU
@@ -89,10 +92,10 @@ node tools\mdcheck.js orbit\docs\plans\01-nbody-orbit.md orbit\docs\progress.md
 
 | 項目 | 實測 |
 |---|---|
-| `npm test` | **41/41 全綠**（靜態 7＋物理 A1–A9 共 10＋瀏覽器 B3–B17 共 24） |
-| 體積 | raw 105.5 KiB ／ **minified 72.4 KiB** ／ gzip 24.7 KiB |
+| `npm test` | **45/45 全綠**（靜態 7＋物理 A1–A9 共 10＋瀏覽器 B3–B21 共 28） |
+| 體積 | raw 107.7 KiB ／ **minified 73.6 KiB** ／ gzip 25.3 KiB |
 | 幀時間（關 vsync，10 秒視窗） | avg 5.57 ms、p99 5.7 ms、0.1% low 175 fps、max 16.7 ms（只有開機那 1 幀） |
-| 每 pass GPU 總和（7 pass） | 1.227 ms（門檻 8 ms，其中雷達 0.012 ms） |
+| 每 pass GPU 總和（7 pass） | 1.327 ms（門檻 8 ms，其中雷達 0.017 ms） |
 | 300 幀 heap 增長 | 0 MB |
 
 ## 已知限制
