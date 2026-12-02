@@ -187,6 +187,26 @@ async function run(add, opts) {
         lvl.map(l => 'L' + l.level + ' ' + l.stars + ' star(s), ' + l.portalPairs + ' wormhole pair(s), ' +
           l.repellers + ' repulsor(s)' + (l.moving ? ', moving source' : '')).join(' | '));
 
+    // B13 every HUD panel is absolutely positioned, so a long status string or a narrow
+    //     window can quietly stack two of them; the state right now still shows the long
+    //     "docked" message, which is exactly the case that used to break.
+    const boxes = JSON.parse(await b.eval(`(function () {
+      const ids = ['lvl', 'perf', 'tele', 'bar', 'msg', 'btns'], out = {};
+      for (const id of ids) {
+        const r = document.getElementById(id).getBoundingClientRect();
+        out[id] = [Math.round(r.left), Math.round(r.top), Math.round(r.right), Math.round(r.bottom)];
+      }
+      return JSON.stringify(out);
+    })()`));
+    const ids = Object.keys(boxes), clash = [];
+    for (let i = 0; i < ids.length; i++) for (let j = i + 1; j < ids.length; j++) {
+      const p = boxes[ids[i]], q = boxes[ids[j]];
+      if (p[0] < q[2] && q[0] < p[2] && p[1] < q[3] && q[1] < p[3]) clash.push(ids[i] + '/' + ids[j]);
+    }
+    add('B13 HUD panels never overlap', clash.length === 0,
+        clash.length ? clash.join(', ') + ' at ' + W + 'x' + H + ' ' + JSON.stringify(boxes)
+                     : '6 panels disjoint at ' + W + 'x' + H);
+
     // B7 nothing complained.
     add('B7 no console errors or page exceptions', b.errors.length === 0,
         b.errors.length ? b.errors.join(' | ').slice(0, 300) : '0 errors');

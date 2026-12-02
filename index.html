@@ -22,20 +22,28 @@
   .k { color: #6fd8e8; letter-spacing: 0.10em; text-transform: uppercase; font-size: 10px; }
   .v { color: #eafcff; font-size: 13px; }
   .mag { color: var(--mag); } .amb { color: var(--amber); }
-  #lvl { top: 14px; left: 14px; min-width: 220px; }
+  /* max-width keeps the hint text wrapping inside the panel: a one-line hint made the
+     panel ~300 px wide, which is wide enough to touch the energy bar on an 800 px window. */
+  #lvl { top: 14px; left: 14px; min-width: 200px; max-width: 250px; }
   #lvl .name { font-size: 15px; color: var(--cyan); letter-spacing: 0.16em; text-shadow: 0 0 10px rgba(53,242,255,.55); }
   #lvl .hint { color: #8fb6c8; font-size: 10px; }
   #perf { top: 14px; right: 14px; text-align: right; min-width: 150px; }
-  #tele { left: 14px; bottom: 14px; min-width: 250px; }
+  /* One column, sized to its content: the old two-column 250 px box stuck out far enough
+     to sit under the centred status line. */
+  #tele { left: 14px; bottom: 14px; min-width: 150px; }
   #tele td { padding: 0 6px 0 0; }
   #tele td.n { text-align: right; color: #eafcff; font-variant-numeric: tabular-nums; }
-  #bar { left: 50%; transform: translateX(-50%); bottom: 18px; width: 400px; }
+  /* Top-centre, not bottom: below ~1100 px window width a 400 px bar on the bottom edge
+     runs straight into the telemetry panel. The vw cap keeps both clear at any width. */
+  #bar { left: 50%; transform: translateX(-50%); top: 14px; width: min(400px, 30vw); }
   #bar .track { height: 12px; border: 1px solid var(--edge); background: rgba(3, 8, 18, 0.75); position: relative; overflow: hidden; }
   #bar .fill { position: absolute; inset: 0 auto 0 0; width: 100%;
     background: linear-gradient(90deg, rgba(53,242,255,.85), rgba(255,43,214,.85)); box-shadow: 0 0 14px rgba(53,242,255,.5); }
   #bar.rev .fill { background: linear-gradient(90deg, rgba(255,194,74,.95), rgba(53,242,255,.9)); }
   #bar .lab { display: flex; justify-content: space-between; font-size: 10px; color: #8fb6c8; }
-  #msg { left: 50%; transform: translateX(-50%); bottom: 104px; color: var(--amber);
+  /* Bottom-centre, in the gap between the (narrow, single-column) telemetry panel and the
+     buttons. Both of those used to be wide enough to swallow a long status string. */
+  #msg { left: 50%; transform: translateX(-50%); bottom: 52px; color: var(--amber);
     text-shadow: 0 0 12px rgba(255,194,74,.5); letter-spacing: .08em; white-space: nowrap; }
   #btns { right: 14px; bottom: 14px; display: flex; gap: 8px; pointer-events: auto; }
   button {
@@ -78,10 +86,14 @@
 </div>
 
 <table id="tele" class="hud panel"><tbody>
-  <tr><td class="k">speed |v|</td><td class="n" id="tV">0.000</td><td class="k">gravity |a|</td><td class="n" id="tA">0.000</td></tr>
-  <tr><td class="k">energy E</td><td class="n" id="tE">0.000</td><td class="k">ang.mom |L|</td><td class="n" id="tL">0.000</td></tr>
-  <tr><td class="k">out-plane y</td><td class="n" id="tY">0.000</td><td class="k">to goal</td><td class="n" id="tG">0.000</td></tr>
-  <tr><td class="k">state</td><td class="n" id="tS">AIMING</td><td class="k">history</td><td class="n" id="tH">0</td></tr>
+  <tr><td class="k">speed |v|</td><td class="n" id="tV">0.000</td></tr>
+  <tr><td class="k">gravity |a|</td><td class="n" id="tA">0.000</td></tr>
+  <tr><td class="k">energy E</td><td class="n" id="tE">0.000</td></tr>
+  <tr><td class="k">ang.mom |L|</td><td class="n" id="tL">0.000</td></tr>
+  <tr><td class="k">out-plane y</td><td class="n" id="tY">0.000</td></tr>
+  <tr><td class="k">to goal</td><td class="n" id="tG">0.000</td></tr>
+  <tr><td class="k">state</td><td class="n" id="tS">AIMING</td></tr>
+  <tr><td class="k">history</td><td class="n" id="tH">0</td></tr>
 </tbody></table>
 
 <div id="msg" class="hud"></div>
@@ -1618,6 +1630,7 @@ async function profilePasses(n, copies) {
   }
   profiling = false;
   scratch.destroy();
+  gpuMs = r.sum;                       // let the HUD show the measured total afterwards
   const fence = acc[0] / n;
   const r = { names: PASS_NAMES, iterations: n, copies: COPIES, ms: [], prefix: [], sum: 0,
               fenceMs: +fence.toFixed(3), size: [R.w, R.h] };
@@ -1679,7 +1692,9 @@ function updateHud(dt) {
   H.fps.textContent = (1000 / Math.max(1e-3, lastMs === 0 ? 16.7 : frameMsAvg())).toFixed(0);
   H.ms.textContent = frameMsAvg().toFixed(2);
   H.phys.textContent = physMs.toFixed(2);
-  H.gpu.textContent = gpuMs.toFixed(2);
+  // This adapter has no timestamp-query, so per-frame GPU time is not measured live -
+  // showing 0.00 would be a lie. It becomes a real number after profilePasses() ran.
+  H.gpu.textContent = gpuMs > 0 ? gpuMs.toFixed(2) : 'n/a';
 }
 
 /* ---------- 12. input ---------- */
