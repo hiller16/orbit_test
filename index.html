@@ -200,6 +200,12 @@ function mPersp(o, fovY, aspect, near, far) {
   return o;
 }
 // Right-handed view matrix built from an eye position and an up vector.
+function mOrtho(o, halfW, halfH, near, far) {   // symmetric orthographic box
+  mIdent(o);
+  o[0] = 1 / halfW; o[5] = 1 / halfH;
+  o[10] = 1 / (near - far); o[14] = near / (near - far);
+  return o;
+}
 function mLookAt(o, ex, ey, ez, cx, cy, cz, upx, upy, upz) {
   let zx = ex - cx, zy = ey - cy, zz = ez - cz;
   let l = Math.hypot(zx, zy, zz) || 1; zx /= l; zy /= l; zz /= l;
@@ -585,6 +591,7 @@ struct Cam {
   right : vec4<f32>,    // xyz = camera right, w = aspect
   up : vec4<f32>,       // xyz = camera up, w = tan(fov/2)
   fwd : vec4<f32>,      // xyz = camera forward, w = world units per pixel per unit depth
+  misc : vec4<f32>,     // x = glow size scale, y = marker size scale (both 1 in the main view)
 };
 @group(0) @binding(0) var<uniform> cam : Cam;
 
@@ -748,11 +755,17 @@ struct SVSOut { @builtin(position) pos : vec4<f32>, @location(0) uv : vec2<f32>,
   var q = array<vec2<f32>, 4>(vec2<f32>(-1.0, -1.0), vec2<f32>(1.0, -1.0),
                               vec2<f32>(-1.0, 1.0), vec2<f32>(1.0, 1.0));
   let inst = spr[ii];
+  // Glow bodies (star, halo, black hole, asteroid) and markers (portal, goal, probe) are
+  // resized separately so the minimap can shrink the wells and enlarge the dots.
+  let kd = i32(inst.b.w + 0.5);
+  let glow = select(1.0, cam.misc.x, kd == 0 || kd == 1 || kd == 2 || kd == 3);
+  let mk = select(1.0, cam.misc.y, kd == 4 || kd == 5 || kd == 6);
+  let sz = inst.a.w * glow * mk;
   let c = q[vi];
-  let wp = inst.a.xyz + cam.right.xyz * (c.x * inst.a.w) + cam.up.xyz * (c.y * inst.a.w);
+  let wp = inst.a.xyz + cam.right.xyz * (c.x * sz) + cam.up.xyz * (c.y * sz);
   var o : SVSOut;
   o.pos = cam.vp * vec4<f32>(wp, 1.0);
-  o.uv = c;
+  o.uv = c * (glow * mk);
   o.color = inst.b;
   o.mt = inst.c;
   return o;
@@ -865,6 +878,47 @@ struct SVSOut { @builtin(position) pos : vec4<f32>, @location(0) p : vec4<f32>,
 }
 `;
 
+/* minimap: a top-down radar disc drawn into a small viewport of the same HDR target */
+SH.mini = SH.common + `
+@group(0) @binding(1) var<uniform> field : Field;
+
+struct MVSOut { @builtin(position) pos : vec4<f32>, @location(0) uv : vec2<f32> };
+
+// Drawn straight in NDC: the pass viewport already is the minimap rectangle, so the disc
+// border always lands exactly on the viewport and no matrix is needed here.
+@vertex fn vsMini(@builtin(vertex_index) vi : u32) -> MVSOut {
+  var t = array<vec2<f32>, 3>(vec2<f32>(-1.0, -1.0), vec2<f32>(3.0, -1.0), vec2<f32>(-1.0, 3.0));
+  var o : MVSOut;
+  o.pos = vec4<f32>(t[vi], 0.0, 1.0);
+  o.uv = t[vi];
+  return o;
+}
+
+@fragment fn fsMini(in : MVSOut) -> @location(0) vec4<f32> {
+  let uv = in.uv;                                 // [-1,1] across the map square
+  let r = length(uv);
+  if (r > 1.0) { return vec4<f32>(0.0); }         // round map: the scene shows at the corners
+  var col = vec3<f32>(0.010, 0.026, 0.052);
+  let gf = abs(fract(uv * 2.5) - 0.5) * 0.4;      // five cells across the radius
+  let gline = 1.0 - smoothstep(0.0, 0.030, min(gf.x, gf.y));
+  col += vec3<f32>(0.04, 0.20, 0.28) * gline * 0.60;
+  let ax = 1.0 - smoothstep(0.0, 0.010, min(abs(uv.x), abs(uv.y)));
+  col += vec3<f32>(0.10, 0.40, 0.50) * ax * 0.35;
+  let e = field.pars.w;                           // half-extent of the map in world units
+  for (var i = 0; i < 4; i = i + 1) {
+    let s = field.src[i];
+    if (s.w <= 0.0) { continue; }
+    let p = vec2<f32>(s.x, -s.z) / e;
+    let d = length(uv - p);
+    col += vec3<f32>(0.10, 0.50, 0.70) * exp(-pow((d - 0.10) * 26.0, 2.0)) * 0.5;
+  }
+  col *= 1.0 - 0.30 * smoothstep(0.55, 1.0, r);
+  let rim = exp(-pow((r - 0.962) * 30.0, 2.0));
+  col += vec3<f32>(0.22, 0.80, 1.00) * rim * 1.10;
+  return vec4<f32>(col * 1.45, 0.88 + rim * 0.12);
+}
+`;
+
 SH.post = `
 struct VSOut { @builtin(position) pos : vec4<f32>, @location(0) uv : vec2<f32> };
 @group(0) @binding(1) var tex : texture_2d<f32>;
@@ -955,7 +1009,8 @@ const R = {                       // renderer state, everything allocated at ini
   bufSpr: null, bufSeg: null, gridVB: null, gridIB: null, gridCount: 0,
   pl: {}, bg: {}, d: {}
 };
-const camData = new Float32Array(48);     // Cam uniform: 12 vec4 = 192 bytes
+const camData = new Float32Array(52);     // Cam uniform: 12 vec4 + misc = 208 bytes
+const camDataMini = new Float32Array(52); // the same layout, top-down orthographic
 const fieldData = new Float32Array(24);   // 4 vec4 src + pars + pars2
 const parsData = new Float32Array(8);     // per-pass params (one buffer per pass role)
 const sprData = new Float32Array(MAX_SPRITE * SPRITE_STRIDE);
@@ -1008,7 +1063,7 @@ async function initGPU() {
 
   R.sampler = R.device.createSampler({ magFilter: 'linear', minFilter: 'linear', addressModeU: 'clamp-to-edge', addressModeV: 'clamp-to-edge' });
   const mk = (size) => R.device.createBuffer({ size, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
-  R.ubCam = mk(192); R.ubField = mk(96);
+  R.ubCam = mk(208); R.ubCamMini = mk(208); R.ubField = mk(96);
   R.ubBright = mk(32); R.ubBlurH = mk(32); R.ubBlurV = mk(32); R.ubComp = mk(32);
   R.bufSpr = R.device.createBuffer({ size: MAX_SPRITE * 48, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
   R.bufSeg = R.device.createBuffer({ size: MAX_SEG * 48, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
@@ -1335,9 +1390,38 @@ function updateCamera(dt) {
   camData[40] = cam.ux; camData[41] = cam.uy; camData[42] = cam.uz; camData[43] = Math.tan(CFG.fov * 0.5);
   camData[44] = cam.nx; camData[45] = cam.ny; camData[46] = cam.nz;
   camData[47] = (2 * Math.tan(CFG.fov * 0.5)) / Math.max(1, R.h);
+  camData[48] = 1; camData[49] = 1; camData[50] = 0; camData[51] = 0;   // main view: no rescale
 }
 // Must stay identical to wellHeight() in the grid shader: the probe's shadow dot is
 // the main depth cue, so it has to sit exactly on the drawn surface.
+/* ---------- 9b. minimap: top-down radar in a small viewport of the HDR target ----------
+   It exists because the one thing a perspective 3D view cannot show is "where am I on the
+   plane" - the probe can be behind or under the grid and the goal can be off-screen.
+   Reuses the very same sprite/segment instances (only the camera differs), so it costs one
+   small viewport instead of a second instance build. */
+const MINI = { E: 13.5, eyeH: 60, size: 0, x: 0, y: 0 };
+const mMiniVP = M4(), mMiniView = M4();
+function miniLayout() {
+  MINI.size = Math.round(clamp(R.h * 0.22, 128, 250));
+  const margin = Math.round(R.h * 0.020);
+  MINI.x = Math.max(0, R.w - MINI.size - margin);
+  MINI.y = Math.max(0, R.h - MINI.size - margin - 34);   // 34 px keeps the button row clear
+  return MINI;
+}
+function updateMiniCamera() {
+  miniLayout();
+  mOrtho(mMiniVP, MINI.E, MINI.E, 8, 140);
+  mLookAt(mMiniView, 0, MINI.eyeH, 0, 0, 0, 0, 0, 0, -1);   // right = +X, screen up = -Z
+  mMul(mMiniVP, mMiniVP, mMiniView);
+  camDataMini.set(mMiniVP, 0); camDataMini.set(mMiniView, 16);
+  const wpp = (2 * MINI.E) / Math.max(1, MINI.size);        // world units per map pixel
+  camDataMini[32] = 0; camDataMini[33] = MINI.eyeH; camDataMini[34] = 0; camDataMini[35] = timeS;
+  camDataMini[36] = 1; camDataMini[37] = 0; camDataMini[38] = 0; camDataMini[39] = 1;
+  camDataMini[40] = 0; camDataMini[41] = 0; camDataMini[42] = -1; camDataMini[43] = 1;
+  camDataMini[44] = 0; camDataMini[45] = -1; camDataMini[46] = 0;
+  camDataMini[47] = wpp / MINI.eyeH;      // the segment shader scales width by viewZ (= eyeH)
+  camDataMini[48] = 0.50; camDataMini[49] = 1.9; camDataMini[50] = 0; camDataMini[51] = 1;
+}
 function gridHeight(x, z) {
   let h = 0;
   for (let i = 0; i < G.world.bodies.length; i++) {
