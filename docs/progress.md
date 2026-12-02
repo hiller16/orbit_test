@@ -57,7 +57,7 @@
 | B10 過關 | 飛行 7.59 s、剩餘能量 87.3、★ 3 顆、面板數值齊全 | WON＋面板 |
 | C1 幀時間（1920×1200，關 vsync） | **avg 6.57 ms、p50 6.5、p99 7.3、p99.9 7.5、max 16.7**、0.1% low 59.9 fps | avg ≤ 11、p99 ≤ 20 |
 | C2 零配置 | 300 幀 `usedJSHeapSize` 增長 **0 MB** | ≤ 8 MB |
-| 體積 | raw **88.9 KiB** / minified **62.7 KiB** / gzip **22.1 KiB** | ≤ 200 KiB（目標 ≤ 120） |
+| 體積 | raw **89.8 KiB** / minified **63.2 KiB** / gzip **22.3 KiB** | ≤ 200 KiB（目標 ≤ 120） |
 
 ## 3. 驗證指令
 
@@ -82,11 +82,15 @@ node orbit\probes\phys3d.js       # 計畫期的 3D 守恆／成本／蟲洞探�
 
 ## 4. 下一步（依優先序）
 
-1. **critic 第 2 輪（WP8）**：第 1 輪已把過曝與 ring 對齊修掉，還要看
-   ① 引力井在常用相機角度的深度感是否夠（`WELL_B` 已放寬到 0.12，尚未看圖覆核）、
-   ② horizon 下方的大片黑暗（星雲太淡？要不要加地平線光帶）、
-   ③ HUD 實機可讀性（用 `shoot.js --hud` 截圖後裁 HUD 區域看）、
-   ④ 蟲洞在遠景的辨識度。
+1. **critic 第 2 輪已做（WP8）**，修掉兩件事：
+   ① **逆流後的輻射狀碎片**：逆流只還寫回 trail 的寫入指標（head），但真正該恢復的是
+      「有多少樣本有效」（count）。環繞過一圈的 trail 因此會把相距很遠的點連成線。
+      現在 ring 多存一欄 `trail.count`（f32 slot 4），進入 REWIND 時用 `beginTrailRewind()`
+      記下基準點，`setTrailCount()` 由基準重建視窗（`rewindSteps()` 也同步）。
+   ② **預測虛線**：原本 dash 週期用段內參數 `t`，每段被切成幾十條細紋，看起來是一條實心細線。
+      改成把「整條預測線的進度」放進 `inst.b.w`（尾跡傳 −1 表示實線），
+      `fract(progress * 26)` 讓虛線跨段連續，再以進度做漸層淡出與加粗（2.6 px）。
+      截圖覆核：aim 幀現在看得到清楚的漸層虛線、rewind 幀的碎片消失。
 2. **HUD／結算截圖驗證**：目前 B10 只驗 DOM 數值，沒有驗過 HUD 的實際排版與對比。
 3. **C3 per-pass GPU 時間**：本機無 timestamp-query，改用 submit-fence 量各 pass
    （計畫 `docs/reports/perf.md` 的做法），產出 `orbit/docs/reports/perf.md`。
@@ -94,7 +98,9 @@ node orbit\probes\phys3d.js       # 計畫期的 3D 守恆／成本／蟲洞探�
    若加上，記得同步 B6 的非空白斷言。
 5. **平衡**：三關的 `time`/`vCap`/`maxSpeed`/★ 門檻尚未用實際遊玩迴圈校過
    （`tests/physics.js` 的 solver 只證明「可達」，不代表手感好）。
-6. **WP9 交付**：`orbit/README.md`（玩法、URL 參數、指令、體積與效能數字）＋更新本檔。
+6. **殘留小瑕疵（第 3 輪再看）**：rewind 幀底部仍有一小簇淡線狀偽影（可能是目標光柱＋環
+   在逆流相機角度下的重疊），以及 horizon 下方大片黑暗（星雲太淡，考慮加一條地平線光帶）。
+7. **WP9 交付**：`orbit/README.md`（玩法、URL 參數、指令、體積與效能數字）＋更新本檔。
 
 ## 5. 接手必讀
 

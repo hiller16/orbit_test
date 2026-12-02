@@ -837,9 +837,12 @@ struct SVSOut { @builtin(position) pos : vec4<f32>, @location(0) p : vec4<f32>,
 
 @fragment fn fsSeg(in : SVSOut) -> @location(0) vec4<f32> {
   var a = in.color.a;
-  if (in.p.y > 0.5) {                                  // dashed forecast, fading out
-    let across = abs(fract(in.p.x * 46.0) * 2.0 - 1.0);
-    a *= smoothstep(0.30, 0.62, across) * (1.0 - 0.70 * in.p.x);
+  // b.w >= 0 means "forecast": it carries the progress along the whole polyline, so the
+  // dash pattern is continuous across segments and the line reads as one dashed curve.
+  // The probe trail passes -1 and stays solid.
+  if (in.p.y >= 0.0) {
+    let across = abs(fract(in.p.y * 26.0) * 2.0 - 1.0);
+    a *= smoothstep(0.26, 0.66, across);
   }
   return vec4<f32>(in.color.rgb * a * 1.25, a);
 }
@@ -1169,7 +1172,15 @@ function addTrailPoint(x, y, z, brk) {
   trail.head = (trail.head + 1) & trail.mask;
   if (trail.count < trail.cap) trail.count++;
 }
-function setTrailHead(h) { trail.head = h & trail.mask; if (trail.count > h) trail.count = h < 0 ? 0 : h; }
+// Rewinding restores how many trail samples are valid, not just where the write cursor
+// was: the visible window is rebuilt from the entry point captured when the rewind began,
+// so a trail that wrapped the ring cannot splice far-apart points into radial shards.
+let rewindBaseHead = 0, rewindBaseCount = 0;
+function beginTrailRewind() { rewindBaseHead = trail.head; rewindBaseCount = trail.count; }
+function setTrailCount(cnt) {
+  trail.count = Math.min(Math.max(cnt, 0), rewindBaseCount);
+  trail.head = (rewindBaseHead + rewindBaseCount - trail.count) & trail.mask;
+}
 function addBurst(x, y, z, r, g, b) {
   if (fxA.n >= fxA.cap) return;
   const o = fxA.n * 6;
@@ -1197,7 +1208,7 @@ function launch(vx, vy, vz) {
   G.jumps = 0; G.rewindSec = 0; G.flightTime = 0; evOut[0] = 0;
   ring.clear(); trail.head = 0; trail.count = 0; fxA.n = 0;
   addTrailPoint(G.s[0], G.s[1], G.s[2], 0);
-  ring.push(G.s, 0, PHYS.energy(G.world, 0, G.s), G.fuel, trail.head, 0, 0, 0, 0);
+  ring.push(G.s, 0, PHYS.energy(G.world, 0, G.s), G.fuel, trail.head, 0, 0, trail.count, 0);
   setMsg('SPACE reverses time');
 }
 // fastForward: run the simulation without waiting for frames. Used by the critic frames
@@ -1212,7 +1223,7 @@ function fastForward(steps) {
     const brk = ev === PHYS.EV_PORTAL ? 1 : 0;
     if (ev === PHYS.EV_PORTAL) { G.jumps = evOut[0]; addBurst(G.s[0], G.s[1], G.s[2], 0.55, 0.25, 1.0); }
     addTrailPoint(G.s[0], G.s[1], G.s[2], brk);
-    ring.push(G.s, G.simTime, PHYS.energy(G.world, G.simTime, G.s), G.fuel, trail.head, brk, G.jumps, 0, 0);
+    ring.push(G.s, G.simTime, PHYS.energy(G.world, G.simTime, G.s), G.fuel, trail.head, brk, G.jumps, trail.count, 0);
     if (ev === PHYS.EV_CRASH) { crash('probe burned up'); break; }
     if (ev === PHYS.EV_GOAL) { win(); break; }
     if (G.fuel <= 0) { crash('time-energy exhausted'); break; }
@@ -1229,7 +1240,7 @@ function stepPhysics(dt) {
       if (o < 0) { endRewind(true); return; }
       G.simTime = ring.f64[o + 6];
       G.fuel = Math.min(CFG.energy, ring.f32[o] + CFG.rewindGain * G.drain * h);
-      setTrailHead(ring.f32[o + 1] | 0);
+      setTrailCount(ring.f32[o + 4] | 0);
       G.jumps = ring.f32[o + 3] | 0;
       G.rewindSec += h;
       if (G.flightTime > 0) G.flightTime -= Math.min(G.flightTime, h);
@@ -1247,7 +1258,7 @@ function stepPhysics(dt) {
     const brk = ev === PHYS.EV_PORTAL ? 1 : 0;
     if (ev === PHYS.EV_PORTAL) { G.jumps = evOut[0]; addBurst(G.s[0], G.s[1], G.s[2], 0.55, 0.25, 1.0); }
     addTrailPoint(G.s[0], G.s[1], G.s[2], brk);
-    ring.push(G.s, G.simTime, PHYS.energy(G.world, G.simTime, G.s), G.fuel, trail.head, brk, G.jumps, 0, 0);
+    ring.push(G.s, G.simTime, PHYS.energy(G.world, G.simTime, G.s), G.fuel, trail.head, brk, G.jumps, trail.count, 0);
     if (ev === PHYS.EV_CRASH) { crash('probe burned up'); break; }
     if (ev === PHYS.EV_GOAL) { win(); break; }
     if (G.fuel <= 0) { G.fuel = 0; crash('time-energy exhausted'); break; }
@@ -1438,7 +1449,7 @@ function buildInstances() {
       const t0 = i / (n - 1), al = 0.06 + 0.72 * t0 * t0;
       pushSeg(trail.p[a * 3], trail.p[a * 3 + 1], trail.p[a * 3 + 2],
               trail.p[b2 * 3], trail.p[b2 * 3 + 1], trail.p[b2 * 3 + 2],
-              1.2 + 3.2 * t0, lerp(1.0, 0.20, t0), lerp(0.16, 0.92, t0), lerp(0.80, 1.0, t0), al, 0);
+              1.2 + 3.2 * t0, lerp(1.0, 0.20, t0), lerp(0.16, 0.92, t0), lerp(0.80, 1.0, t0), al, -1);
     }
   }
   // 150-frame RK4 forecast
@@ -1446,8 +1457,9 @@ function buildInstances() {
     for (let i = 0; i + 1 < CFG.frames; i++) {
       const a = i * 3, b3 = a + 3;
       if (fcPts[a] === fcPts[b3] && fcPts[a + 1] === fcPts[b3 + 1] && fcPts[a + 2] === fcPts[b3 + 2]) break;
+      const pr = i / (CFG.frames - 1);          // progress along the whole forecast
       pushSeg(fcPts[a], fcPts[a + 1], fcPts[a + 2], fcPts[b3], fcPts[b3 + 1], fcPts[b3 + 2],
-              1.8, 0.35, 0.95, 1.0, 0.75, 1);
+              2.6, 0.35, 0.95, 1.0, 0.95 * (1 - 0.62 * pr), pr);
     }
   }
 }
@@ -1691,7 +1703,7 @@ const heapMB = () => (performance.memory ? performance.memory.usedJSHeapSize / 1
 let heapAtStart = 0;
 function frameStep(dt) {
   if (keys.space) {
-    if (G.state === 'FLYING' || G.state === 'CRASHED') G.state = 'REWIND';
+    if (G.state === 'FLYING' || G.state === 'CRASHED') { G.state = 'REWIND'; beginTrailRewind(); }
   } else if (G.state === 'REWIND') endRewind(false);
   const t0 = performance.now();
   stepPhysics(dt);
@@ -1725,11 +1737,12 @@ const FRAMES = [
 ];
 let scriptedV = null;
 function rewindSteps(n) {
+  beginTrailRewind();
   for (let i = 0; i < n; i++) {
     const o = ring.pop(G.s);
     if (o < 0) break;
     G.simTime = ring.f64[o + 6];
-    setTrailHead(ring.f32[o + 1] | 0);
+    setTrailCount(ring.f32[o + 4] | 0);
     G.jumps = ring.f32[o + 3] | 0;
   }
 }
