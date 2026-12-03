@@ -131,6 +131,61 @@ function bandStats(file, y0f, y1f, starLuma, x0f, x1f) {
   return { mean, sd: Math.sqrt(Math.max(0, s2 / n - mean * mean)), stars, blobs, n };
 }
 
+// The sky is drawn for the eye, not for the framebuffer, so it must not care how many
+// pixels the window happens to have: a dot keeps its share of the field of view, the number
+// of dots covers a solid angle, and the light they carry per pixel is the sky's brightness.
+// Counting raw pixels above a luma instead is what let a fullscreen sky go ~2.5x emptier
+// than a 800x500 one (review round 4).
+function skyStats(file) {
+  const im = decode(file);
+  const L = new Float32Array(im.w * im.h);
+  const hist = new Uint32Array(256);
+  for (let i = 0, o = 0; i < L.length; i++, o += im.ch) {
+    const l = (0.2126 * im.data[o] + 0.7152 * im.data[o + 1] + 0.0722 * im.data[o + 2]) / 255;
+    L[i] = l;
+    hist[Math.min(255, (l * 255) | 0)]++;
+  }
+  let acc = 0, floor = 0;
+  for (let i = 0; i < 256; i++) { acc += hist[i]; if (acc >= L.length / 2) { floor = i / 255; break; } }
+  let excess = 0;
+  for (let i = 0; i < L.length; i++) excess += Math.max(0, L[i] - floor);
+  // Dots are counted with a neighbourhood that scales with the frame height, so one
+  // detection always covers the same angle however many pixels it lands on.
+  const rad = Math.max(2, Math.round(im.h / 170));
+  const score = (x, y) => L[y * im.w + x] + 1e-7 * (((x * 7 + y * 13) % 5));
+  let dots = 0;
+  for (let y = rad; y < im.h - rad; y++) for (let x = rad; x < im.w - rad; x++) {
+    if (L[y * im.w + x] < 0.30) continue;
+    const v = score(x, y);
+    let peak = true;
+    for (let j = -rad; j <= rad && peak; j++) for (let i = -rad; i <= rad; i++) {
+      if (!i && !j) continue;
+      if (score(x + i, y + j) > v) { peak = false; break; }
+    }
+    if (peak) dots++;
+  }
+  return { w: im.w, h: im.h, floor, perMpx: excess / (L.length / 1e6), dots };
+}
+
+// The gravity sheet is added on top of everything (additive blend, no depth write), so it
+// can only ever make a pixel brighter. Any pixel it darkened was culled by a depth test -
+// which is exactly how a body straddling the plane lost its lower half.
+function sheetCut(fileOn, fileOff) {
+  const a = decode(fileOn), b = decode(fileOff);
+  const lum = (im, i) => (0.2126 * im.data[i] + 0.7152 * im.data[i + 1] + 0.0722 * im.data[i + 2]) / 255;
+  let totOn = 0, totOff = 0, glow = 0, killed = 0, bottomOn = -1, bottomOff = -1;
+  for (let y = 0; y < a.h; y++) for (let x = 0; x < a.w; x++) {
+    const i = (y * a.w + x) * a.ch;
+    const la = lum(a, i), lb = lum(b, i);
+    totOn += la; totOff += lb;
+    if (lb > 0.30) { glow++; if (la < 0.5 * lb) killed++; }
+    if (la > 0.55) bottomOn = y;
+    if (lb > 0.55) bottomOff = y;
+  }
+  return { totOn, totOff, ratio: totOn / Math.max(1e-6, totOff), glow, killed,
+           killedPct: 100 * killed / Math.max(1, glow), bottomOn, bottomOff };
+}
+
 // Best horizontal shift (px) that lines two frames up, by sum of absolute differences over
 // a box. Used to check that the sky rotates at the rate the projection says it should.
 // starThresh (optional) binarises both crops to point sources first. The nebula under the
@@ -204,7 +259,7 @@ async function run(add, opts) {
   // and both capture into the same folder - one process deleting the other's PNGs showed up
   // as a flaky B18. Give every process its own directory.
   const OUT = opts.out || path.join(ROOT, '_test-' + process.pid);
-  const FILE = opts.file || path.join(ROOT, 'index.html');
+  const FILE = opts.file || process.env.ORBIT_TEST_FILE || path.join(ROOT, 'index.html');
   const [W, H] = (opts.size || process.env.ORBIT_TEST_SIZE || '800x500').split('x').map(n => parseInt(n, 10));
   fs.mkdirSync(OUT, { recursive: true });
 
@@ -606,6 +661,43 @@ async function run(add, opts) {
   } finally {
     await b2.close();
   }
+
+  // B25 needs the same frame twice (sheet on / sheet off), B26 the same sky at two window
+  // sizes; both are cheaper in short-lived pages than by resizing the main one mid-suite.
+  const shot = async (size, query, name) => {
+    const [W2, H2] = size.split('x').map(Number);
+    const p = await launch({ width: W2, height: H2, dsf: 1, budgetMs: 90000, budgetLabel: 'tests/browser.js#' + name });
+    try {
+      await p.open(FILE + query, 900);
+      await p.waitFor('__game && __game.ready', 60000);
+      await p.eval('(__game.hideOverlay && __game.hideOverlay(), true)');
+      await sleep(700);
+      const f = path.join(OUT, name + '-' + size + '.png');
+      await p.screenshot(f, 'png');
+      return f;
+    } finally { await p.close(); }
+  };
+  fs.mkdirSync(OUT, { recursive: true });
+  const SKY = '?noinfo=1&hud=0&cam=-0.55,0.30,19&hide=grid,glow,trail,forecast,mini,bloom';
+  const c = sheetCut(await shot('960x600', '?noinfo=1&hud=0&frame=4', 'sheet-on'),
+                     await shot('960x600', '?noinfo=1&hud=0&frame=4&hide=grid', 'sheet-off'));
+  add('B25 the gravity sheet adds light, it never cuts a body in half',
+      c.killedPct <= 1.0 && c.ratio >= 0.95 && Math.abs(c.bottomOn - c.bottomOff) <= 12,
+      c.killed + ' of ' + c.glow + ' glow px (' + c.killedPct.toFixed(2) +
+      '%) went darker with the sheet on; total light on/off = ' + c.ratio.toFixed(4) +
+      '; lowest bright row ' + c.bottomOn + ' vs ' + c.bottomOff +
+      ' (the depth test used to slice the goal ring and the repulsors along a straight line)');
+  const sSmall = skyStats(await shot('960x600', SKY, 'sky'));
+  const sBig = skyStats(await shot('1920x1200', SKY, 'sky'));
+  const rPx = sBig.perMpx / sSmall.perMpx, rDot = sBig.dots / Math.max(1, sSmall.dots);
+  add('B26 the starfield is the same sky in any window size',
+      rPx > 0.8 && rPx < 1.25 && rDot > 0.8 && rDot < 1.4 && sSmall.dots >= 120 && sBig.dots >= 120,
+      'star light per Mpx ' + sSmall.perMpx.toFixed(0) + ' (960x600) vs ' + sBig.perMpx.toFixed(0) +
+      ' (1920x1200) = ' + rPx.toFixed(2) + 'x; dots ' + sSmall.dots + ' vs ' + sBig.dots +
+      ' = ' + rDot.toFixed(2) + 'x (the bug measured 2535 vs 1035)');
+  if (process.env.ORBIT_TEST_KEEP !== '1') {
+    try { fs.rmSync(OUT, { recursive: true, force: true }); } catch (e) { /* locked */ }
+  }
 }
 
 if (require.main === module) {
@@ -630,4 +722,4 @@ if (require.main === module) {
     process.exitCode = 1;
   });
 }
-module.exports = { run, frameStats };
+module.exports = { run, frameStats, skyStats, sheetCut };

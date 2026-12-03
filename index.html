@@ -705,8 +705,17 @@ fn starLayer(dir : vec3<f32>, scale : f32, thresh : f32, px : f32, gain : f32) -
   // so the linear footprint of one pixel is sqrt(du dv) * cos^1.5(theta), and with u = x.aspect.t,
   // v = y.t that square root is exactly cam.fwd.w (2 tan(fov/2) / H) - no aspect term, so window
   // shape cannot change how big a star is (the same trap as the launch-force bug).
+  //
+  // That footprint is only the ANTIALIASING floor, though. A dot sized to exactly one pixel keeps
+  // its on-screen size but loses solid angle as the window grows, so a fullscreen sky is measurably
+  // emptier than a small one: at the same camera, 800x500 put 138 points above luma 0.30 in the
+  // central 20% of the frame against 53 at 1920x1200, and area-averaging the big frame down to
+  // 800x500 gave 4 - the light really was missing, not just sampled finer. So the dot is sized as
+  // a fixed fraction of the vertical field of view (0.2%), and the pixel footprint only takes over
+  // below it, which is what keeps a tiny window from aliasing.
+  const STAR_AR = 0.004;                   // 2 x 0.2% of the vertical FOV, in radians of tan
   let cosA = max(dot(dir, cam.fwd.xyz), 1e-4);
-  let fw = max(scale * cam.fwd.w * cosA * sqrt(cosA), 1e-6);
+  let fw = max(scale * max(2.0 * cam.up.w * STAR_AR, cam.fwd.w) * cosA * sqrt(cosA), 1e-6);
   let rad2 = px * px * fw * fw * 0.5;
   var acc = vec3<f32>(0.0);
   for (var k = -1; k <= 1; k = k + 1) {
@@ -1191,7 +1200,6 @@ async function initGPU() {
     blend: { color: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
              alpha: { srcFactor: 'one', dstFactor: 'one', operation: 'add' } } };
   const DEPTH_ON = { format: 'depth32float', depthWriteEnabled: true, depthCompare: 'less' };
-  const DEPTH_RO = { format: 'depth32float', depthWriteEnabled: false, depthCompare: 'less' };
   const ALPHA = { format: 'rgba16float',
     blend: { color: { srcFactor: 'src-alpha', dstFactor: 'one-minus-src-alpha', operation: 'add' },
              alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' } } };
@@ -1205,12 +1213,17 @@ async function initGPU() {
     vertex: { module: mGrid, entryPoint: 'vsGrid', buffers: [{ arrayStride: 8, attributes: [{ shaderLocation: 0, offset: 0, format: 'float32x2' }] }] },
     fragment: { module: mGrid, entryPoint: 'fsGrid', targets: [ADD] },
     primitive: { topology: 'triangle-list' }, depthStencil: DEPTH_ON });
+  // The glow layer deliberately has no depth state at all. Depth-testing it against the
+  // gravity sheet sliced every body that straddled the plane in half (a straight line across
+  // the goal ring and the repulsors) while the sky stayed visible through the same sheet -
+  // a floor opaque to sprites but transparent to the sky. The sheet is a glowing wireframe:
+  // it keeps depth for its own far side, and lets everything else shine through.
   R.pl.spr = P({ layout: R.device.createPipelineLayout({ bindGroupLayouts: [laySpr] }),
     vertex: { module: mSpr, entryPoint: 'vsSpr' }, fragment: { module: mSpr, entryPoint: 'fsSpr', targets: [ADD] },
-    primitive: { topology: 'triangle-strip' }, depthStencil: DEPTH_RO });
+    primitive: { topology: 'triangle-strip' } });
   R.pl.seg = P({ layout: R.device.createPipelineLayout({ bindGroupLayouts: [laySpr] }),
     vertex: { module: mSeg, entryPoint: 'vsSeg' }, fragment: { module: mSeg, entryPoint: 'fsSeg', targets: [ADD] },
-    primitive: { topology: 'triangle-strip' }, depthStencil: DEPTH_RO });
+    primitive: { topology: 'triangle-strip' } });
   // Minimap: alpha-blended over the finished scene inside its own viewport, no depth at all.
   R.pl.mini = P({ layout: R.device.createPipelineLayout({ bindGroupLayouts: [layFull] }),
     vertex: { module: mMini, entryPoint: 'vsMini' },
@@ -1715,10 +1728,9 @@ function draw() {
   }
   p.end();
 
-  // P2 additive glow: stars, portals, probe, goal, trail, forecast (reads depth, never writes)
+  // P2 additive glow: stars, portals, probe, goal, trail, forecast (no depth state at all)
   p = enc.beginRenderPass({
-    colorAttachments: [{ view: hv, loadOp: 'load', storeOp: 'store' }],
-    depthStencilAttachment: { view: dv, depthClearValue: 1, depthLoadOp: 'load', depthStoreOp: 'discard' }
+    colorAttachments: [{ view: hv, loadOp: 'load', storeOp: 'store' }]
   });
   if (sprN) {
     q.writeBuffer(R.bufSpr, 0, sprData, 0, sprN * SPRITE_STRIDE);
@@ -1807,8 +1819,7 @@ async function profilePasses(n, copies) {
       p.drawIndexed(R.gridCount);
     } else if (k === 1) {
       p = enc.beginRenderPass({
-        colorAttachments: [{ view: hv, loadOp: 'load', storeOp: 'store' }],
-        depthStencilAttachment: { view: dv, depthClearValue: 1, depthLoadOp: 'load', depthStoreOp: 'discard' }
+        colorAttachments: [{ view: hv, loadOp: 'load', storeOp: 'store' }]
       });
       if (sprN) { p.setPipeline(R.pl.spr); p.setBindGroup(0, R.bg.spr); p.draw(4, sprN); }
       if (segN) { p.setPipeline(R.pl.seg); p.setBindGroup(0, R.bg.seg); p.draw(4, segN); }
