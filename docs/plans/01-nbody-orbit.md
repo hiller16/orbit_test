@@ -3,7 +3,7 @@
 > 獨立專案目錄：`orbit/`。與既有 `index.html`（Kelp Cathedral 海底場景）**完全分離**：
 > 本專案有自己的 `index.html`、`tools/`、`tests/`、`docs/`；海底場景的檔案一律不改。
 > 唯一動到共用檔案：根目錄 `package.json` 的 `test` 指令改指向本專案（讓環境 auto-verify
-> 盯新遊戲），舊場景測試保留為 `npm run test:kelp`。
+> 盯新遊戲），舊場景測試保留為 `npm run test:underwater`。
 
 ## 0. 目標與限制
 

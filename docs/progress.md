@@ -5,7 +5,7 @@
 > 階段：**可玩、全綠（51/51：A1–A9＋B3–B27＋C1–C3 達標），三關平衡已用腳本飛行驗證，README 已交付**。
 > 交付物將是單一自含的 `orbit/index.html`（WebGPU、全程序化、無引擎）。
 > 本專案與根目錄的 Kelp Cathedral 海底場景完全分離；根目錄唯一的改動是
-> `package.json` 的 `test` 指向 `orbit/tests/verify.js`（舊場景測試保留為 `npm run test:kelp`）。
+> `package.json` 的 `test` 指向 `orbit/tests/verify.js`（舊場景測試保留為 `npm run test:underwater`）。
 
 ## 1. 已完成
 
@@ -203,23 +203,24 @@
 ## 3. 驗證指令
 
 ```
-cd C:\project_02
-npm.cmd test                      # 47/47：靜態 + A1–A9 + B3–B23（會開兩次無頭 Edge，約 30 s）
-npm.cmd run test:kelp             # 舊海底場景的 17 項測試（不受本專案影響）
-node orbit\tests\physics.js       # 只跑 A1–A9（TAP，不需瀏覽器）
-node orbit\tests\browser.js       # 只跑 B3–B23；ORBIT_TEST_SIZE=1920x1200 可改解析度
+cd C:\project_02\orbit            # 以下都在專案資料夾；在 workspace 根跑就加 orbit\ 前綴（見根 README）
+npm.cmd test                      # 51/51：靜態 7 + A1–A9 + B3–B27（會開兩次無頭 Edge，約 50 s）
+node tests\physics.js             # 只跑 A1–A9（TAP，不需瀏覽器）
+node tests\browser.js             # 只跑 B3–B27；ORBIT_TEST_SIZE=1920x1200 可改解析度
                                   # 截圖寫進 _test-<pid>/，所以可以和 npm test 並行跑而不互刪
                                   # （B20 一律另外再開一個 1440x900 視窗，因為它比的正是尺寸）
-node tools\check.js orbit\index.html          # 語法＋自含＋raw/min/gzip
-node tools\mdcheck.js orbit\docs\plans\01-nbody-orbit.md orbit\docs\progress.md
-node orbit\tools\shoot.js --size 1280x800 --scale 0.6 --out _shots   # 6 張 critic frames
-node orbit\tools\stats.js --band 0.0-0.45 --band 0.62-1.0            # 亮度／sd／近黑占比（不用看圖）
-node orbit\tools\stats.js --frames 0 --hide grid,glow,trail,forecast,mini,bloom  # 只量背景層
-node orbit\tools\perfsum.js                    # C1+C2+C3 一頁彙總（預設 1920x1200 全解析度）
-node orbit\tools\shoot.js --size 1920x1200 --scale 0.4 --perf 10 --nolimit   # C1/C2（10 秒較準）
-node orbit\tools\sheet.js --out _shots\sheet.jpg --cols 2 --w 900 _shots\0*.jpg   # 拼圖省額度
-node orbit\tools\dbg.js --args "?noinfo=1&frame=1" --eval "JSON.stringify(__game.getStats())"
-node orbit\probes\phys3d.js       # 計畫期的 3D 守恆／成本／蟲洞探針（可重跑）
+node tools\check.js               # 語法＋自含＋raw/min/gzip（預設目標＝上一層的 index.html）
+node ..\underwater\tools\mdcheck.js C:\project_02\orbit\README.md C:\project_02\orbit\docs\progress.md
+                                  # mdcheck 只有舊專案有一份，而它的相對路徑以「它自己的資料夾」為根，
+                                  # 所以要給絕對路徑，否則 README.md 會被解析成 underwater/README.md
+node tools\shoot.js --size 1280x800 --scale 0.6 --out _shots   # 6 張 critic frames
+node tools\stats.js --band 0.0-0.45 --band 0.62-1.0            # 亮度／sd／近黑占比（不用看圖）
+node tools\stats.js --frames 0 --hide grid,glow,trail,forecast,mini,bloom  # 只量背景層
+node tools\perfsum.js                    # C1+C2+C3 一頁彙總（預設 1920x1200 全解析度）
+node tools\shoot.js --size 1920x1200 --scale 0.4 --perf 10 --nolimit   # C1/C2（10 秒較準）
+node tools\sheet.js --out _shots\sheet.jpg --cols 2 --w 900 _shots\0*.jpg   # 拼圖省額度
+node tools\dbg.js --args "?noinfo=1&frame=1" --eval "JSON.stringify(__game.getStats())"
+node probes\phys3d.js             # 計畫期的 3D 守恆／成本／蟲洞探針（可重跑）
 ```
 
 環境 auto-verify 已改盯本專案（`npm test` → `orbit/tests/verify.js`）。
@@ -309,6 +310,14 @@ node orbit\probes\phys3d.js       # 計畫期的 3D 守恆／成本／蟲洞探�
 
 ## 5. 接手必讀
 
+- **交付與版控（2026-12-03）**：公開 repo 是 <https://github.com/hiller16/orbit_test>（public，`main`，
+  22 個 commit），用 `git subtree split --prefix=orbit -b orbit-gh` ＋ `git push orbitgh orbit-gh:main`
+  推出去，所以那個 repo 的**根＝本資料夾**（`index.html` 在根、`README.md` 是首頁）。之後更新同樣兩行即可
+  （split 有 splitindex 快取，會接在同一條鏈上，正常可 fast-forward；`git ls-tree -r orbit-gh`
+  與 `git ls-tree -r HEAD -- orbit/` 逐檔一致才算對）。workspace `C:\project_02` 現在裝兩個專案：
+  `orbit/`（本專案）與 `underwater/`（舊的海底場景，自帶 `tools/`、`tests/`、`docs/`、`package.json`）。
+  兩邊的工具都用 `path.resolve(__dirname,'..')` 找 `index.html`，所以整包搬移不用改路徑；
+  workspace 根的 `package.json`：`test`＝本專案（harness 自動驗收跑的就是它）、`test:underwater`＝舊場景。
 - **加色混合不吃 alpha**：`(one, one)` 混合下 `src.rgb` 不會乘 `src.a`，所以每個 instance 的
   alpha 一定要乘進 rgb（`fsSpr` 結尾、`fsSeg` 都是這樣），否則調 alpha 完全沒反應、
   疊幾十層就整塊飽和。這是本專案第一個 critic 輪的最大元兇。

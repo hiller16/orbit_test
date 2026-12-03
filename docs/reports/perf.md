@@ -95,10 +95,12 @@ bg+grid 0.965 → **約 2 ms**，總和 1.327 → **約 2.3 ms**（占 8 ms 預�
 
 ## 重現指令
 
+在專案資料夾（repo 根＝本資料夾）執行；在 workspace 根則把 `tools\` 改成 `orbit\tools\`。
+
 ```
-cd C:\project_02
-node orbit\tools\perfsum.js                                          # C1 + C2 + C3 一次跑完
-node orbit\tools\shoot.js --size 1920x1200 --scale 0.4 --perf 10 --nolimit --out _orbit_perf
-node orbit\tools\shoot.js --size 1920x1200 --scale 0.4 --perf 2 --nolimit --out _orbit_perf2
-node orbit\tools\dbg.js --args "?noinfo=1" --eval "JSON.stringify(__game.getStats())"
+cd C:\project_02\orbit
+node tools\perfsum.js                                          # C1 + C2 + C3 一次跑完
+node tools\shoot.js --size 1920x1200 --scale 0.4 --perf 10 --nolimit --out _orbit_perf
+node tools\shoot.js --size 1920x1200 --scale 0.4 --perf 2 --nolimit --out _orbit_perf2
+node tools\dbg.js --args "?noinfo=1" --eval "JSON.stringify(__game.getStats())"
 ```
