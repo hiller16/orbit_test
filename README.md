@@ -1,11 +1,14 @@
 # ORBIT DRIFT
 
+![六個 critic 視點總覽（1280×800 擷取）](docs/preview.jpg)
+
 一個單檔、全程序化的深空賽博龐克軌道遊戲：用萬有引力把一艘探測器彈射進目標環，
 搞砸了就**按住空白鍵把時間倒帶**。
 
-* 交付物：`orbit/index.html` 一個檔案，**無引擎、無貼圖、無模型檔、無外部請求**。
+* 交付物：`index.html` 一個檔案（**113.3 KiB** raw／**78.8 KiB** minified／**27.4 KiB** gzip），
+  **無引擎、無貼圖、無模型檔、無外部請求**。
 * 渲染：**WebGPU**（WGSL），物理：**RK4**（可切換 Verlet／Euler）。
-* 以檔案總管雙擊 `orbit/index.html` 就能玩；需要支援 WebGPU 的瀏覽器
+* 以檔案總管雙擊 `index.html` 就能玩；需要支援 WebGPU 的瀏覽器
   （Chrome／Edge 113+，本專案在 Chrome 157 + AMD Radeon 8060S 上開發）。
 
 ## 操作
@@ -69,24 +72,41 @@
 | `dpr` / `seed` | 1 / 1 | devicePixelRatio 上限／星野種子 |
 | `hud` | 1 | `0` 隱藏 HUD；`noinfo=1` 不顯示資訊列；`perf=1` 開啟量測 |
 
-## 開發指令（在 `C:\project_02`）
+## 開發指令
+
+都在專案資料夾（本 repo 的根目錄）執行；PowerShell 5.1 的執行原則會擋 `npm.ps1`，所以用 `npm.cmd`。
 
 ```
-npm.cmd test                                        # 全部驗收：靜態 + 物理 A1–A9 + 瀏覽器 B3–B27
-node orbit\tests\physics.js                         # 只跑物理（Node，不需瀏覽器）
-node orbit\tests\browser.js                         # 只跑瀏覽器（無頭 Edge + 真 GPU）
-node tools\check.js orbit\index.html                # 語法 + 自含檢查 + raw/min/gzip
-node orbit\tools\shoot.js --size 1280x800 --scale 0.6 --out _shots     # 6 張 critic 幀
-node orbit\tools\stats.js --band 0.0-0.45 --band 0.62-1.0   # 亮度／對比／近黑占比，不用看圖
-node orbit\tools\stats.js --frames 0 --hide grid,glow,trail,forecast,mini,bloom  # 隔開單一層
-node orbit\tools\perfsum.js                         # 幀時間＋heap＋每 pass GPU 時間，一頁彙總
-node orbit\tools\shoot.js --size 1920x1200 --scale 0.4 --perf 10 --nolimit  # 只量幀時間／heap
-node orbit\tools\shoot.js --size 1920x1200 --passes 8 --copies 12            # 只量 per-pass GPU
-node tools\mdcheck.js orbit\docs\plans\01-nbody-orbit.md orbit\docs\progress.md
+npm.cmd test                     # 全部驗收：靜態 7 ＋ 物理 A1–A9 ＋ 瀏覽器 B3–B27（51 項）
+node tests/physics.js            # 只跑物理（純 Node，不需瀏覽器）
+node tests/browser.js            # 只跑瀏覽器（無頭 Edge + 真 GPU）
+node tools/check.js              # 語法 + 自含檢查 + raw/min/gzip
+node tools/shoot.js --size 1280x800 --scale 0.6 --out _shots   # 6 張 critic 幀
+node tools/stats.js --band 0.0-0.45 --band 0.62-1.0            # 亮度／對比／近黑占比，不用看圖
+node tools/stats.js --frames 0 --hide grid,glow,trail,forecast,mini,bloom   # 隔開單一圖層
+node tools/perfsum.js            # 幀時間＋heap 增長＋每 pass GPU 時間，一頁彙總
+node tools/shoot.js --size 1920x1200 --scale 0.4 --perf 10 --nolimit       # 只量幀時間／heap
+node tools/shoot.js --size 1920x1200 --passes 8 --copies 12                # 只量 per-pass GPU
+node tools/dbg.js --args "?frame=4" --shot _dbg/a.jpg --eval "__game.getStats()"
+node tools/sheet.js --out _dbg/sheet.jpg --cols 2 --w 900 _shots/*.jpg     # 多張拼成一張再看
 ```
 
-驗收標準與實作決策在 `orbit/docs/plans/01-nbody-orbit.md`，
-目前進度／待辦在 `orbit/docs/progress.md`，效能數字在 `orbit/docs/reports/perf.md`。
+工具全是零相依的 Node 腳本，靠 `tools/cdp.js` 驅動無頭 Edge（每條 CDP 指令 30 s 逾時、
+整體預算到點殺整棵行程樹；`CDP_CMD_TIMEOUT_MS`／`CDP_BUDGET_MS` 可覆寫）。
+輸出一律寫進 `_` 開頭的目錄（已在 `.gitignore`），可隨時重跑產生。
+
+驗收標準與實作決策在 `docs/plans/01-nbody-orbit.md`，
+目前進度／待辦在 `docs/progress.md`，效能數字在 `docs/reports/perf.md`。
+
+## 目錄結構
+
+```
+index.html          遊戲本體（HTML + CSS + 內嵌 WGSL + JavaScript）單一檔案
+tools/              截圖、數值、效能工具（cdp/shoot/dbg/stats/perfsum/sheet/region/png/check）
+tests/              verify.js（彙整下列兩支）、physics.js（A1–A9）、browser.js（B3–B27）
+probes/             開發期數值探針（積分器與預測器的對照，不是測試）
+docs/               計畫、進度交接、效能報告、總覽圖 preview.jpg
+```
 
 ## 實測（2026-12-03，Ryzen AI Max+ 395／8060S，1920×1200）
 
