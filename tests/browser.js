@@ -136,13 +136,20 @@ function bandStats(file, y0f, y1f, starLuma, x0f, x1f) {
 // of dots covers a solid angle, and the light they carry per pixel is the sky's brightness.
 // Counting raw pixels above a luma instead is what let a fullscreen sky go ~2.5x emptier
 // than a 800x500 one (review round 4).
+//
+// mean/p45/p60 are absolute (per Mpx) rather than ratios: round 5 found the opposite failure,
+// a sky that was the same at every size but far too busy to look like a starfield.
 function skyStats(file) {
   const im = decode(file);
   const L = new Float32Array(im.w * im.h);
   const hist = new Uint32Array(256);
+  let sum = 0, p45 = 0, p60 = 0;
   for (let i = 0, o = 0; i < L.length; i++, o += im.ch) {
     const l = (0.2126 * im.data[o] + 0.7152 * im.data[o + 1] + 0.0722 * im.data[o + 2]) / 255;
     L[i] = l;
+    sum += l;
+    if (l > 0.45) p45++;
+    if (l > 0.60) p60++;
     hist[Math.min(255, (l * 255) | 0)]++;
   }
   let acc = 0, floor = 0;
@@ -164,7 +171,10 @@ function skyStats(file) {
     }
     if (peak) dots++;
   }
-  return { w: im.w, h: im.h, floor, perMpx: excess / (L.length / 1e6), dots };
+  return {
+    w: im.w, h: im.h, floor, perMpx: excess / (L.length / 1e6), dots,
+    mean: sum / L.length, p45: p45 / (L.length / 1e6), p60: p60 / (L.length / 1e6)
+  };
 }
 
 // The gravity sheet is added on top of everything (additive blend, no depth write), so it
@@ -690,11 +700,30 @@ async function run(add, opts) {
   const sSmall = skyStats(await shot('960x600', SKY, 'sky'));
   const sBig = skyStats(await shot('1920x1200', SKY, 'sky'));
   const rPx = sBig.perMpx / sSmall.perMpx, rDot = sBig.dots / Math.max(1, sSmall.dots);
+  // The light ratio is ADVISORY, not load-bearing, and the reason is the nebula: with the three
+  // star layers switched off (hash threshold 2.0) the same metric still measures 0.74x between
+  // these two windows, because it subtracts the median of a field that gets finer-grained with
+  // resolution. The round-4 bug measured 0.69x - inside that artifact - so only rDot catches it.
+  // rPx stays here to fail a sky that loses its light for a different reason (a layer vanishing,
+  // the tone curve changing), with a floor set below the nebula's own drift.
   add('B26 the starfield is the same sky in any window size',
-      rPx > 0.8 && rPx < 1.25 && rDot > 0.8 && rDot < 1.4 && sSmall.dots >= 120 && sBig.dots >= 120,
+      rPx > 0.65 && rPx < 1.25 && rDot > 0.8 && rDot < 1.4 && sSmall.dots >= 120 && sBig.dots >= 120,
       'star light per Mpx ' + sSmall.perMpx.toFixed(0) + ' (960x600) vs ' + sBig.perMpx.toFixed(0) +
-      ' (1920x1200) = ' + rPx.toFixed(2) + 'x; dots ' + sSmall.dots + ' vs ' + sBig.dots +
-      ' = ' + rDot.toFixed(2) + 'x (the bug measured 2535 vs 1035)');
+      ' (1920x1200) = ' + rPx.toFixed(2) + 'x (nebula alone drifts to 0.74x); dots ' + sSmall.dots +
+      ' vs ' + sBig.dots + ' = ' + rDot.toFixed(2) + 'x (the bug measured 2535 vs 1035)');
+
+  // B27 and the other direction: a sky can be perfectly resolution-independent and still be too
+  // busy to read as a starfield. Round 5 fixed the dot size at 0.2% of the field of view and the
+  // fullscreen sky turned into snow - dots 35 px across, the asteroids lost in them. These are
+  // absolute ceilings measured at the play resolution (1920x1200, background only), with 4538dc0
+  // (the look rounds 1-2 accepted) and 7504b67 (the regression) for scale:
+  //   mean 0.0492 / 0.1213, px>0.45 per Mpx 4353 / 71490, px>0.60 2570 / 38499.
+  add('B27 the sky stays a point-source sky at play resolution',
+      sBig.mean > 0.03 && sBig.mean <= 0.075 && sBig.p45 <= 15000 && sBig.p60 <= 8000 && sBig.dots <= 3200,
+      '1920x1200 sky: mean ' + sBig.mean.toFixed(4) + ' (accepted 0.0492, regression 0.1213), ' +
+      sBig.p45.toFixed(0) + ' px above 0.45 per Mpx (accepted 4353, regression 71490), ' +
+      sBig.p60.toFixed(0) + ' above 0.60 (' + 'accepted 2570, regression 38499), ' +
+      sBig.dots + ' countable dots (' + 'accepted 1593, regression 4232)');
   if (process.env.ORBIT_TEST_KEEP !== '1') {
     try { fs.rmSync(OUT, { recursive: true, force: true }); } catch (e) { /* locked */ }
   }

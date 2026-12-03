@@ -711,9 +711,18 @@ fn starLayer(dir : vec3<f32>, scale : f32, thresh : f32, px : f32, gain : f32) -
   // emptier than a small one: at the same camera, 800x500 put 138 points above luma 0.30 in the
   // central 20% of the frame against 53 at 1920x1200, and area-averaging the big frame down to
   // 800x500 gave 4 - the light really was missing, not just sampled finer. So the dot is sized as
-  // a fixed fraction of the vertical field of view (0.2%), and the pixel footprint only takes over
-  // below it, which is what keeps a tiny window from aliasing.
-  const STAR_AR = 0.004;                   // 2 x 0.2% of the vertical FOV, in radians of tan
+  // a fixed fraction of the vertical field of view, and the pixel footprint only takes over below
+  // it, which is what keeps a tiny window from aliasing.
+  //
+  // The fraction then needs a cap of its own: at 0.004 (0.2% of the FOV) the same sky went from
+  // 2535 countable points at 800x500 to 5193, and at 1920x1200 from 1035 to 6664 with dots 35 px
+  // across - snowballs, not point sources, and the sky competing with the asteroids again (review
+  // round 5). 0.0013 is 1.1 px at 600 high and 2.1 px at 1200: a point source at the target
+  // resolution. Measured at 1920x1200 against 4538dc0, the sky the first two rounds accepted:
+  // mean 0.0513 vs 0.0492, pixels above luma 0.45 per Mpx 5725 vs 4353 (0.004 measured 71490),
+  // above 0.60 3070 vs 2570 (0.004: 38499). The population is untouched - a smaller dot alone
+  // buys the fix, because the light a dot loses below one pixel is sampling, not density.
+  const STAR_AR = 0.0013;                   // dot radius as a share of the vertical FOV, in tan
   let cosA = max(dot(dir, cam.fwd.xyz), 1e-4);
   let fw = max(scale * max(2.0 * cam.up.w * STAR_AR, cam.fwd.w) * cosA * sqrt(cosA), 1e-6);
   let rad2 = px * px * fw * fw * 0.5;
